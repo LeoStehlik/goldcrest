@@ -56,6 +56,17 @@ def profile(args):
     worker = ["--model", str(model), "--ctx", str(args.context), "--chunk", str(args.chunk),
               "--conversation-cache-mib", str(args.cache_mib), "--conversation-cache-slots", str(args.cache_slots),
               "--conversation-cache-min-tokens", str(args.cache_min), "--min-free-mib", str(args.min_free_mib)]
+    model_id = MODEL_ID
+    if getattr(args, "loop_adapter", None) is not None:
+        if not args.exe or exe.name != WORKER + "-loop":
+            raise ValueError("--loop-adapter needs the experimental --exe strata-muse-glimmer-loop")
+        if args.vision or args.prompt_lookup:
+            raise ValueError("the loop adapter supports text without prompt lookup only")
+        adapter = args.loop_adapter.resolve()
+        if adapter.suffix != ".safetensors" or not adapter.is_file() or not adapter.with_suffix(".json").is_file():
+            raise ValueError("expected a .safetensors loop adapter and its matching .json")
+        worker += ["--loop-adapter", str(adapter)]
+        model_id += "-loop2"
     if args.draft:
         if not (args.draft / "config.json").is_file():
             raise ValueError(f"missing assistant config in {args.draft}")
@@ -64,7 +75,7 @@ def profile(args):
         worker.append("--vision")
     if args.prompt_lookup:
         worker.append("--prompt-lookup")
-    return {"arch": "muse_glimmer", "model_name": MODEL_ID, "tokenizer": str(model), "exe": str(exe),
+    return {"arch": "muse_glimmer", "model_name": model_id, "tokenizer": str(model), "exe": str(exe),
             "backend": "hip", "gpu": 0, "parallel": 1, "args": worker,
             "env": {"STRATA_CONV_CACHE_GDSF": "0" if args.lru else "1"},
             "sampling": {"temperature": 1.0, "top_p": 0.95, "top_k": 64},
@@ -75,6 +86,8 @@ def main(argv=None):
     cli = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.ArgumentDefaultsHelpFormatter)
     cli.add_argument("--model", type=Path, required=True, help="directory with the official packed INT4 target")
     cli.add_argument("--draft", type=Path, help="optional official INT4-assistant directory for DFlash-2")
+    cli.add_argument("--loop-adapter", type=Path,
+                     help="experimental text-only two-pass sidecar for the separate loop worker")
     cli.add_argument("--vision", action="store_true", help="enable the model's built-in still-image encoder")
     cli.add_argument("--prompt-lookup", action="store_true",
                      help="propose exact text continuations before DFlash-2 and verify every token")

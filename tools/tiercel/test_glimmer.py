@@ -87,6 +87,31 @@ class WeightTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "filename"):
             weights.materialize(self.folder, self.spec, True)
 
+    def test_two_pass_is_explicit_and_has_its_own_model_id(self):
+        (self.folder / "config.json").write_text("{}")
+        worker = self.folder / "strata-muse-glimmer-loop"
+        worker.touch(mode=0o700)
+        sidecar = self.folder / "test.safetensors"
+        sidecar.touch()
+        base = ["--plan", "--model", str(self.folder), "--exe", str(worker)]
+        extra = ["--loop-adapter", str(sidecar)]
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            glimmer.main(base + extra)  # missing JSON
+        sidecar.with_suffix(".json").write_text("{}")
+        for bad in (["--vision"], ["--prompt-lookup"], ["--exe", sys.executable]):
+            with self.subTest(bad=bad), contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                glimmer.main(base + extra + bad)
+        for use_loop in (False, True):
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                self.assertEqual(glimmer.main(base + ["--draft", str(self.folder)] + (extra if use_loop else [])), 0)
+            cfg = json.loads(out.getvalue())
+            self.assertEqual(cfg["model_name"], glimmer.MODEL_ID + ("-loop2" if use_loop else ""))
+            self.assertIn("--dflash-model", cfg["args"])
+            self.assertEqual("--loop-adapter" in cfg["args"], use_loop)
+            if use_loop:
+                self.assertEqual(cfg["args"][cfg["args"].index("--loop-adapter") + 1], str(sidecar.resolve()))
+
     def test_plan_and_auth(self):
         (self.folder / "config.json").write_text("{}")
         params = ["--model", str(self.folder), "--exe", sys.executable]

@@ -1,5 +1,8 @@
 #include "decode.hpp"
 #include "pictures.hpp"
+#ifdef STRATA_MUSE_LOOP_EXPERIMENT
+#include "loop.hpp"
+#endif
 #include <chrono>
 #include <iomanip>
 #include <iostream>
@@ -12,6 +15,9 @@ static double elapsed(Clock::time_point start) {
 
 struct Options {
     std::string model, draft;
+#ifdef STRATA_MUSE_LOOP_EXPERIMENT
+    std::string adapter;
+#endif
     std::uint32_t context = 131072, chunk = 2048;
     unsigned cache_mib = 4096, slots = 4, minimum = 256, floor_mib = 16384;
     bool vision = false, serve = false, inspect = false, prompt_lookup = false;
@@ -26,6 +32,12 @@ struct Options {
             if (++i == argc) throw std::invalid_argument("missing value for " + key);
             const std::string value = argv[i];
             if (key == "--model") model = value;
+#ifdef STRATA_MUSE_LOOP_EXPERIMENT
+            else if (key == "--loop-adapter") {
+                if (!adapter.empty() || value.empty()) throw std::invalid_argument("expected one loop adapter");
+                adapter = value;
+            }
+#endif
             else if (key == "--dflash-model") draft = value;
             else if (key == "--ctx") context = number(value, 256u, 262144u, key);
             else if (key == "--chunk") chunk = number(value, 32u, 2048u, key);
@@ -35,6 +47,10 @@ struct Options {
             else if (key == "--min-free-mib") floor_mib = number(value, 0u, 131072u, key);
             else throw std::invalid_argument("unknown option: " + key);
         }
+#ifdef STRATA_MUSE_LOOP_EXPERIMENT
+        if (!adapter.empty() && (vision || prompt_lookup))
+            throw std::invalid_argument("experimental two-pass mode supports text without lookup only");
+#endif
         if (model.empty() || serve == inspect)
             throw std::invalid_argument("use --serve or --inspect, and --model INT4 [--dflash-model INT4-assistant]");
     }
@@ -50,11 +66,21 @@ static int start(const Options &o) {
         c.context_length < o.context || c.sliding_window != 2048 ||
         std::count(c.sliding.begin(), c.sliding.end(), 0) != 13)
         throw std::runtime_error("expected the Muse Glimmer 1.5 30B packed INT4 geometry");
+#ifdef STRATA_MUSE_LOOP_EXPERIMENT
+    mg::rocm::loop::Image loop_image;
+    if (!o.adapter.empty()) loop_image = mg::rocm::loop::Read(o.adapter);
+    const std::string loop_info = o.adapter.empty() ? " passes=1 visits=52" :
+        " passes=2 visits=68 loop_sha256=" + loop_image.digest;
+#endif
     std::unique_ptr<mg::DraftWeights> draft;
     if (!o.draft.empty()) {
         draft = mg::DraftWeights::Open(o.draft, c, &error);
         if (!draft) throw std::runtime_error(error);
         const auto &d = draft->config;
+#ifdef STRATA_MUSE_LOOP_EXPERIMENT
+        if (!o.adapter.empty() && d.target_layers != std::vector<std::uint32_t>{1, 13, 25, 37, 49})
+            throw std::runtime_error("unexpected Glimmer assistant feature taps");
+#endif
         if (d.num_layers != 5 || d.num_kv_heads != 8 || d.sliding_window != 2048 ||
             d.block_size != mg::rocm::kDraftBlock || d.top_k != mg::rocm::kCandidates)
             throw std::runtime_error("expected the Muse Glimmer 1.5 INT4 DFlash-2 assistant");
@@ -67,6 +93,9 @@ static int start(const Options &o) {
     }
     if (o.inspect) {
         std::cout << "muse_glimmer INT4 layers=52 vocab=202048 draft=" << bool(draft)
+#ifdef STRATA_MUSE_LOOP_EXPERIMENT
+                  << loop_info
+#endif
                   << " vision=" << bool(vision) << '\n';
         return 0;
     }
@@ -81,10 +110,22 @@ static int start(const Options &o) {
     auto gpu = mg::rocm::DeviceModel::Upload(*target, &error);
     if (!gpu) throw std::runtime_error(error);
     target.reset();
+#ifdef STRATA_MUSE_LOOP_EXPERIMENT
+    if (!o.adapter.empty()) {
+        mg::rocm::loop::Install(*gpu, loop_image);
+        loop_image = {};
+    }
+#endif
     std::unique_ptr<mg::rocm::DraftModel> assistant;
     if (draft) {
         assistant = mg::rocm::DraftModel::Upload(*draft, &error);
         if (!assistant) throw std::runtime_error(error);
+#ifdef STRATA_MUSE_LOOP_EXPERIMENT
+        // Model file IDs address the original layers. DFlash needs the final
+        // residual for each physical layer, including the repeated layer 25.
+        if (gpu->two_pass)
+            for (auto &id : assistant->config.target_layers) id = mg::rocm::loop::last_visit(id);
+#endif
         draft.reset();
     }
     mg::Engine engine(std::move(gpu), std::move(assistant), {o.context, o.chunk});
@@ -94,6 +135,9 @@ static int start(const Options &o) {
     std::cout << std::fixed << std::setprecision(3)
               << "INFO engine=strata-muse-glimmer arch=muse_glimmer backend=hip model=muse-glimmer-1.5-30b"
               << " layers=52 vocab=202048 parallel=1 batch_slots=0 kv_dtype=int4_global_f16_window chunk=" << o.chunk
+#ifdef STRATA_MUSE_LOOP_EXPERIMENT
+              << loop_info
+#endif
               << " drafter=" << (engine.has_drafter() ? "dflash2" : "none")
               << " prompt_lookup=" << o.prompt_lookup
               << " images=" << bool(vision) << " weight_bytes=" << engine.WeightBytes()
@@ -177,6 +221,9 @@ int main(int argc, char **argv) {
     try {
         if (argc == 2 && std::string_view(argv[1]) == "--help") {
             std::cout << "strata-muse-glimmer --inspect|--serve --model DIR [--dflash-model DIR] [--vision] [--prompt-lookup]\n"
+#ifdef STRATA_MUSE_LOOP_EXPERIMENT
+                         "  [--loop-adapter checkpoint.safetensors] (experimental text-only)\n"
+#endif
                          "  [--ctx 131072] [--chunk 2048] [--min-free-mib 16384]\n"
                          "  [--conversation-cache-mib 4096] [--conversation-cache-slots 4]\n"
                          "  [--conversation-cache-min-tokens 256]\n"
