@@ -17,6 +17,8 @@ Both report `strata 0.1.84`. Check the geometry and binary digest in `BUILD.json
 - Flash-Next engine `d643f3e485723edc14c16d8d53af200aedc077af`
 - Both `BUILD.json` files record the R2.2 tag commit as `control_source`. Each profile gets a separate state directory under `v0.2.34-r2.2`.
 
+For comparisons with the [original R2 measurements](QWEN_R2.md), both R2 profiles in `tools/tiercel/release/` use engine `027fa4393a3d00d089a2e84ecd2ea1702274fc77` and Control `0eff505cfc045fe47ae0cd014275871dea5f9439`. For R2.2 use the revisions above. In particular, check which Flash-Next executable you are testing.
+
 Extract each archive into its own directory. Keep the old profiles and state directories for rollback. The examples below use Bash in the extracted folder. Load one model at a time on a 128 GB APU.
 
 **Looking for Muse Glimmer 1.5?** [Download the experimental Linux HIP build](https://github.com/LeoStehlik/skeptikal-strata/releases/tag/skeptikal-techie-v0.2.34-glimmer-1.5-gfx1151-r5.3) and use [its own setup guide](MUSE_GLIMMER.md#install-the-linux-binary). It loads the packed INT4 safetensors directly. The commands below apply to the two Qwen archives.
