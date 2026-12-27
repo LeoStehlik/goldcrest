@@ -72,13 +72,15 @@ def bundle(folder, dest):
 
 
 def runtime(args, revision, dest):
+    version = check.ORDER_VERSION if args.ordered else check.VERSION
+    digests = check.ORDER_DIGESTS if args.ordered else check.DIGESTS
     for directory, on, worker in [(args.native, False, check.STOCK), (args.loop, True, check.LOOP)]:
         cache = (directory / "CMakeCache.txt").read_text().splitlines()
         for option in (*FLAGS, "LOOP_EXPERIMENT", "LONG_SEGMENTS"):
             enabled = option in FLAGS or (option == "LOOP_EXPERIMENT" and on)
             expect = f"STRATA_MUSE_{option}:BOOL={'ON' if enabled else 'OFF'}"
             check.require(expect in cache, f"need {expect}")
-        check.require(check.sha(directory / worker) == check.DIGESTS[worker], "worker differs")
+        check.require(check.sha(directory / worker) == digests[worker], "worker differs")
     dest.mkdir()
     with tempfile.TemporaryFile() as tmp:
         subprocess.run(["git", "archive", revision, *PATHS], stdout=tmp, cwd=ROOT, check=True)
@@ -87,17 +89,23 @@ def runtime(args, revision, dest):
                        stdin=tmp, check=True)
     subprocess.run(["cmake", "--install", args.loop, "--prefix", dest], check=True)
     shutil.copy2(args.native / check.STOCK, dest / "bin" / check.STOCK)
-    guide = (dest / "docs" / "GLIMMER_T2.md").read_text(encoding="utf-8")
+    guide = (dest / "docs" / ("GLIMMER_ORDER.md" if args.ordered else "GLIMMER_T2.md")).read_text(encoding="utf-8")
+    if args.ordered:
+        guide = guide.replace("](bench-results/", "](docs/bench-results/").replace(
+            "](GLIMMER_T2.md)", "](docs/GLIMMER_T2.md)")
     (dest / "README.md").write_text(guide.replace("](glimmer-t2/", "](docs/glimmer-t2/"), encoding="utf-8")
-    identity = dict(version=check.VERSION, tag=check.TAG, upstream_base=check.UPSTREAM,
+    identity = dict(version=version, tag="v" + version, upstream_base=check.UPSTREAM,
                     source=revision, base_revision=check.BASE, model_source=check.GUFO,
-                    binaries=check.DIGESTS, gpu="gfx1151", backend="hip", arch="muse_glimmer",
+                    binaries=digests, gpu="gfx1151", backend="hip", arch="muse_glimmer",
                     status="experimental", prefill="gfx1151-r5-native", default_precision="native",
                     default_passes=1, default_adapter=None, pass_two=[18, 34],
                     dflash_taps=[1, 13, 41, 53, 65], kv_dtype="int4_global_f16_window")
+    if args.ordered:
+        identity.update(attention_order={"default": "auto", "experiment": "whole"},
+                        adapter_source=check.ADAPTER_SOURCE)
     (dest / "BUILD.json").write_text(json.dumps(identity, indent=2) + "\n")
     manifest(dest)
-    check.check_workers(dest)
+    check.check_workers(dest, ordered=args.ordered)
 
 
 def sidecar(args, revision, dest):
@@ -139,24 +147,36 @@ def sidecar(args, revision, dest):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--native", type=Path, required=True, help="stock R5.3 build directory")
+    parser.add_argument("--native", type=Path, required=True, help="native single-pass build directory")
     parser.add_argument("--loop", type=Path, required=True, help="T2 build directory")
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--model", type=Path, required=True, help="official INT4 directory for CPU inspection")
     parser.add_argument("--adapter", type=Path, help="select one verified training export")
     parser.add_argument("--receipt", type=Path, help="verified selection record for the adapter")
     parser.add_argument("--basalt-license", type=Path)
+    parser.add_argument("--ordered", type=Path, metavar="OLD_ADAPTER",
+                        help="package the attention-order candidate and verify the existing v2026.12.1 adapter")
     args = parser.parse_args()
+    version = check.VERSION
+    if args.ordered:
+        if args.adapter or args.receipt or args.basalt_license:
+            parser.error("--ordered uses the published sidecar without repackaging it")
+        check.check_adapter(args.ordered.resolve(), check.ADAPTER_SOURCE)
+        version = check.ORDER_VERSION
+        PATHS.extend(["tools/tiercel/glimmer_order_check.py", "docs/GLIMMER_ORDER.md",
+                      check.ORDER_DATA.as_posix()])
     if args.adapter and not (args.receipt and args.basalt_license):
         parser.error("--adapter needs --receipt and --basalt-license")
     rev = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
     subprocess.run(["git", "diff", "--exit-code", rev, "--", *PATHS], cwd=ROOT, check=True)
     args.out.mkdir(exist_ok=True, parents=True)
-    name = f"skeptikal-strata-{check.VERSION}-glimmer-1.5-t2-linux-x86_64-gfx1151"
+    name = f"skeptikal-strata-{version}-glimmer-1.5-t2-linux-x86_64-gfx1151"
     with tempfile.TemporaryDirectory(dir=args.out) as temp:
         dest = Path(temp) / name
         runtime(args, rev, dest)
         cmd = [sys.executable, "-ISB", dest / "tools/tiercel/glimmer_loop_check.py", "--model", args.model]
+        if args.ordered:
+            cmd += ["--adapter", args.ordered.resolve()]
         if args.adapter:
             adapter = Path(temp) / f"glimmer-t2-{check.VERSION}-muse-1.5-int4-adapter"
             sidecar(args, rev, adapter)

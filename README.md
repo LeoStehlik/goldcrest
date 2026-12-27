@@ -51,6 +51,8 @@ On **144 fresh synthetic questions** with fixed tool results, stock got **131** 
 
 [Install and run](docs/GLIMMER_T2.md#run-the-experiment) · [Engineering notes](https://github.com/LeoStehlik/skeptikal-strata/discussions/1) · [DFlash and cache checks](docs/bench-results/2026-12-27-glimmer-t2-tap25/README.md) · [Share results](https://github.com/LeoStehlik/skeptikal-strata/discussions/categories/show-and-tell) · [Report a bug](https://github.com/LeoStehlik/skeptikal-strata/issues/new) · [Cite this release](CITATION.cff)
 
+**Development branch.** [The same prompt, two different answers](docs/GLIMMER_ORDER.md). We reproduced a stock Glimmer answer changing from 86 to 62 when 16 tokens remained to read. The candidate adds `--attention-order whole` for both workers. The published preview remains unchanged.
+
 ## Linux downloads
 
 Qwen4 and Flash-Next are stable. Muse Glimmer 1.5 is a preview. You supply the model weights and ROCm runtime. We test on Linux x86-64, Radeon 8060S (gfx1151).

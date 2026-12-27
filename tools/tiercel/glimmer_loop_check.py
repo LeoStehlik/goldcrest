@@ -24,6 +24,16 @@ DIGESTS = {
     STOCK: "6bd448028c0390f40f7aa8a0514758ad1d42964c5b5d02669cad0ae947aa3791",
     LOOP: "8e56e600fb9538fca57d3cab511cad6174bb6e9418b0931d560684ddcb65235b",
 }
+
+# This candidate deliberately reuses the already published training export.
+# Keep the original verifier pins intact for the archived experiments.
+ORDER_VERSION = "2026.12.2-rc.1"
+ADAPTER_SOURCE = "3d17bc21294ac3104c7c3025eb6c87f2c7accb95"
+ORDER_DATA = Path("docs/bench-results/2026-12-27-glimmer-ordered-attention")
+ORDER_DIGESTS = {
+    STOCK: "534bd11bb405294a6536ab239982de8912ea793ed4c15b18eb1cd89164c5a0c9",
+    LOOP: "34dba660fe8b8037d4fac5b4db5676c0d0bfa908e4428cdb89d0d1ae47a16f2f",
+}
 CONFIG = "4cb8f3900991cd47db0249686507a43a5354f36f6a9718c8e78cab103a69c0f6"
 PARAMETERS = 32_077_312
 TENSORS = 494
@@ -59,8 +69,8 @@ def verify_files(root):
     return seen
 
 
-def check_release(info, key):
-    require(info.get("version") == VERSION and info.get("tag") == TAG
+def check_release(info, key, *, version=VERSION):
+    require(info.get("version") == version and info.get("tag") == "v" + version
             and info.get("upstream_base") == UPSTREAM, "different preview release")
     revision = info.get(key)
     require(isinstance(revision, str) and len(revision) == 40
@@ -68,7 +78,7 @@ def check_release(info, key):
     return revision
 
 
-def check_workers(root):
+def check_workers(root, *, ordered=False):
     files = verify_files(root)
     require({Path("BUILD.json"), Path("tools/tiercel/glimmer.py"), Path("terminal/serve/server.py"),
              Path("docs/glimmer-t2/ledger.jsonl"), Path("tools/tiercel/glimmer_t2_report.py"),
@@ -78,18 +88,24 @@ def check_workers(root):
              Path("tools/tiercel/glimmer_t2_boundary.py"), Path("docs/glimmer-t2/systems.json")}
             <= files, "incomplete launcher")
     info = json.loads((root / "BUILD.json").read_text())
-    revision = check_release(info, "source")
+    version = ORDER_VERSION if ordered else VERSION
+    revision = check_release(info, "source", version=version)
+    if ordered:
+        require({Path("tools/tiercel/glimmer_order_check.py"), ORDER_DATA / "fixtures.json",
+                 Path("docs/GLIMMER_ORDER.md")} <= files, "incomplete attention order checks")
+        require(info.get("attention_order") == {"default": "auto", "experiment": "whole"}
+                and info.get("adapter_source") == ADAPTER_SOURCE, "wrong attention order profile")
     require(info["base_revision"] == BASE and info["model_source"] == GUFO, "different base revision")
     require(info["default_precision"] == "native" and info["default_passes"] == 1
             and info["gpu"] == "gfx1151" and info["dflash_taps"] == [1, 13, 41, 53, 65]
             and info["pass_two"] == [18, 34] and info["default_adapter"] is None,
             "unexpected deployment settings")
-    for exe, digest in DIGESTS.items():
+    for exe, digest in (ORDER_DIGESTS if ordered else DIGESTS).items():
         name = Path("bin") / exe
         require(name in files and info["binaries"][exe] == digest and sha(root / name) == digest,
                 f"unverified {exe}")
     require(not any(p.suffix in (".safetensors", ".pt", ".gguf") for p in files), "unexpected weights")
-    print(f"Both workers match {TAG} at {revision}. The native single-pass worker is the default.")
+    print(f"Both workers match v{version} at {revision}. The native single-pass worker is the default.")
     return revision
 
 
@@ -135,13 +151,15 @@ def check_adapter(folder, revision):
     return path
 
 
-def check_plan(root, model, adapter):
+def check_plan(root, model, adapter, *, order=None):
     # The offline plan and inspect commands never load the GPU or open a socket.
     for sidecar in ((None, adapter) if adapter is not None else (None,)):
         loop = sidecar is not None
         exe = root / "bin" / (LOOP if loop else STOCK)
         cmd = [sys.executable, "-ISB", str(root / "tools/tiercel/glimmer.py"),
                "--model", str(model), "--plan"]
+        if order:
+            cmd.extend(["--attention-order", order])
         if loop:
             cmd.extend(["--exe", str(exe), "--loop-adapter", str(sidecar)])
         plan = json.loads(subprocess.check_output(cmd))
@@ -149,6 +167,8 @@ def check_plan(root, model, adapter):
                 and plan["model_name"] == TARGET + ("-loop2" if loop else "")
                 and ("--loop-adapter" in plan["args"]) == loop, "wrong launcher plan")
         text = subprocess.check_output([exe, "--inspect", *plan["args"]], text=True)
+        if order:
+            require("attention_order=" + order in text.split(), "wrong attention order")
         if loop:
             require("passes=2 visits=68" in text and sha(sidecar) in text, "unexpected loop geometry")
         else:
@@ -163,10 +183,15 @@ def main():
     parser.add_argument("--adapter", type=Path, help="directory containing the unpacked sidecar")
     parser.add_argument("--model", type=Path, help="also run CPU inspection of the local Meta INT4 directory")
     args = parser.parse_args()
-    revision = check_workers(ROOT)
-    path = check_adapter(args.adapter.resolve(), revision) if args.adapter else None
+    info = json.loads((ROOT / "BUILD.json").read_text())
+    ordered = info.get("version") == ORDER_VERSION
+    revision = check_workers(ROOT, ordered=ordered)
+    expected = ADAPTER_SOURCE if ordered else revision
+    path = check_adapter(args.adapter.resolve(), expected) if args.adapter else None
     if args.model:
-        check_plan(ROOT, args.model.resolve(), path)
+        check_plan(ROOT, args.model.resolve(), path, order="auto" if ordered else None)
+        if ordered:
+            check_plan(ROOT, args.model.resolve(), path, order="whole")
 
 
 if __name__ == "__main__":

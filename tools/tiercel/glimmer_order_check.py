@@ -1,0 +1,183 @@
+#!/usr/bin/env python3
+"""Exercise text inference with fresh, cached, drafted and generated prefixes.
+
+Run once per binary. Compares every emitted token ID and termination reason.
+The GPU CTests cover hidden state and deliberate rejection at the kernel level.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+from pathlib import Path
+
+from glimmer_check import ROOT, Worker, check, digest
+from glimmer_loop_check import ADAPTER, sha
+
+FIXTURE = ROOT / "docs/bench-results/2026-12-27-glimmer-ordered-attention/fixtures.json"
+SOURCE = "2c3e76dba61d27bd477acc9b5ef7195ff1dbdf25eb3976c0f4cb9337d7ccf02a"
+
+
+def fixtures():
+    raw = FIXTURE.read_bytes()
+    check(hashlib.sha256(raw).hexdigest() == SOURCE, "unexpected test inputs")
+    return json.loads(raw)
+
+
+def check_ledger(entry):
+    # v2026.12.1, changes-04, fresh stock and T2 both return 86 and EOS.
+    check(
+        entry["finish"] == "eos"
+        and entry["tokens"] == 2
+        and entry["sha256"] == "0a7ae0e7673f086e0674b8af5378e3ca06efb4a7e0a430939db1d3fe1efc7872",
+        "the original RIDGE ledger answer changed",
+    )
+
+
+def compare(control, candidate, reuse):
+    """Refuse a false pass through silent full replay, truncation or changed IDs."""
+    name = candidate["label"]
+    check(control["reused"] == 0 and control["fresh"] == control["prompt"], "control was warm")
+    check(
+        candidate["reused"] == reuse and candidate["fresh"] == control["prompt"] - reuse,
+        f"{name} did not run at the requested split",
+    )
+    for key in ("prompt", "prompt_sha256", "tokens", "sha256", "finish"):
+        check(control[key] == candidate[key], f"{name} changed {key} versus {control['label']}")
+
+
+def exercise(worker, report):
+    data = fixtures()
+    ledger, review = data["ledger"], data["review"]
+    checks = []
+
+    def clear():
+        worker.send("CLEAR")
+        check(worker.line() == "CLEARED", "could not clear the prefix cache")
+
+    def read(label, ids, count, *, draft=False, cache=False, save=False):
+        opts = f"temperature=0 cache_prompt={int(cache)} ckpt={int(save)} dflash2={int(draft)}"
+        out, _ = worker.run(label, ids, count, opts)
+        entry = report["runs"][-1]
+        check(entry["finish"] in ("eos", "length"), f"{label} stopped unexpectedly")
+        check(
+            entry["prompt_sha256"] == digest(ids) and entry["sha256"] == digest(out),
+            "wrong token stream",
+        )
+        if not draft:
+            check(entry["offered"] == 0, "target-only control used a draft")
+        return out, entry
+
+    def paired(control, trial, reuse):
+        compare(control, trial, reuse)
+        checks.append([control["label"], trial["label"]])
+
+    # The ledger is an unmodified v2026.12.1 immediate-answer prompt.
+    # Longer inputs are numerical controls with extra filler before the last 64 IDs.
+    for size, tails in [
+        (1617, (1, 16, 17)),
+        (2047, (16,)),
+        (2048, (17,)),
+        (2049, (1, 16)),
+        (4097, (1, 16, 17)),
+    ]:
+        pad = (ledger[64:1024] * 3)[: size - len(ledger)]
+        ids = ledger[:-64] + pad + ledger[-64:]
+        check(len(ids) == size, "bad fixture size")
+        clear()
+        _, cold = read(f"{size}-target", ids, 12)
+        if size == len(ledger):
+            check_ledger(cold)
+        _, drafted = read(f"{size}-draft", ids, 12, draft=True)
+        paired(cold, drafted, 0)
+        for tail in tails:
+            clear()
+            head = ids[:-tail]
+            _, entry = read(f"{size}-{tail}-head", head, 1, cache=True, save=True)
+            check(entry["reused"] == 0, "setup read reused a previous prompt")
+            _, warm = read(f"{size}-{tail}-warm", ids, 12, draft=True, cache=True)
+            paired(cold, warm, len(head))
+
+    # Uninterrupted generation includes a partial DFlash proposal. The last
+    # prediction has not been committed, so the follow-up must read 17 tokens.
+    clear()
+    prior, generation = read("generate", review, 513, draft=True, cache=True, save=True)
+    check(generation["reused"] == 0 and len(prior) == 513, "history length changed")
+    check(generation["offered"] > generation["accepted"] > 0, "no partial draft coverage")
+    prompt = review + prior + data["suffix"]
+    _, warm = read("continuation", prompt, 8, draft=True, cache=True)
+    clear()
+    _, cold = read("continuation-target", prompt, 8)
+    paired(cold, warm, len(prompt) - 17)
+    clear()
+    _, reference = read("generate-target", review, 513)
+    paired(reference, generation, 0)
+    report["pairs"] = checks
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--exe", required=True, type=Path)
+    parser.add_argument(
+        "--weights", required=True, type=Path, help="directory with INT4 and INT4-assistant"
+    )
+    parser.add_argument(
+        "--loop-adapter", type=Path, help="v2026.12.1 T2 sidecar for the loop binary"
+    )
+    parser.add_argument(
+        "--report", type=Path, required=True, help="new file for content-free evidence"
+    )
+    args = parser.parse_args()
+    command = [
+        str(args.exe.resolve()),
+        "--serve",
+        "--attention-order",
+        "whole",
+        "--model",
+        str(args.weights / "INT4"),
+        "--dflash-model",
+        str(args.weights / "INT4-assistant"),
+        "--ctx",
+        "8192",
+        "--chunk",
+        "2048",
+        "--conversation-cache-mib",
+        "2048",
+        "--conversation-cache-slots",
+        "2",
+        "--min-free-mib",
+        "16384",
+    ]
+    if args.loop_adapter:
+        check(sha(args.loop_adapter) == ADAPTER, "unexpected loop adapter")
+        command += ["--loop-adapter", str(args.loop_adapter)]
+    report = {"passed": False, "binary_sha256": sha(args.exe), "fixture_sha256": SOURCE, "runs": []}
+    with args.report.open("x", encoding="utf-8") as dst:
+        try:
+            with Worker(command, report) as worker:
+                info = report["info"].split()
+                check(
+                    "attention_order=whole" in info and "drafter=dflash2" in info,
+                    "expected whole-order attention with DFlash-2",
+                )
+                if args.loop_adapter:
+                    check(
+                        "loop_sha256=" + ADAPTER in info
+                        and "visits=68" in info
+                        and "passes=2" in info,
+                        "wrong loop configuration",
+                    )
+                else:
+                    check("passes=2" not in info, "unexpected loop adapter")
+                exercise(worker, report)
+            check(worker.process.returncode == 0, "unclean worker exit")
+            report["passed"] = True
+        finally:
+            json.dump(report, dst, indent=2, allow_nan=False)
+            dst.write("\n")
+    print(f"{len(report['pairs'])} matching pairs, {len(report['runs'])} requests")
+
+
+if __name__ == "__main__":
+    main()
