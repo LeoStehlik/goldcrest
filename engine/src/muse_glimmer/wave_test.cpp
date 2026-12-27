@@ -84,7 +84,7 @@ void bench(const AttentionArgs& a) {
   }
 }
 
-int run(bool timing) {
+int run(bool timing, bool order) {
   constexpr std::size_t size = depth * heads * kHeadDim;
   constexpr unsigned full = depth / kKeyTile;
   Device<std::uint16_t> q(max_rows * width), k(size), v(size);
@@ -183,6 +183,102 @@ int run(bool timing) {
   k.write(half(size, .24f));
   v.write(half(size, 2.4f));
   q.write(half(max_rows * width, 1.8f));
+#if defined(STRATA_MUSE_CHECK_STAGE)
+  if (order) {
+    // One ordinary, unsplit prefill in the pre-staging reference. Revisit
+    // the same rows at different offsets, with the same keys and gates.
+    // The global reference sees real future rows, not zero-padded input.
+    auto split = [&](unsigned first, unsigned count, bool packed, unsigned budget = 0) {
+      KvView view{k.p, v.p, packed ? full : 274, km.p, vm.p, packed};
+      AttentionArgs a{q.p, gate.p, view, out.p, scratch.p, count, heads,
+                      first, packed ? 0u : 2048u,
+                      packed ? kGlobalSegments : kSlidingSegments};
+      const auto n = count * width;
+      check(hipMemset(out.p, 0xFF, n * sizeof(float)));
+      ReferenceAttention(a, nullptr);
+      const auto expected = out.read(n);
+      constexpr std::array lengths{1u, 2u, 7u, 8u, 9u, 15u, 16u, 17u, 31u, 32u,
+                                   33u, 127u, 128u, 257u, 1024u, 2048u};
+      for (unsigned len : lengths) {
+        if (len > count || (budget && len > kMaxGemvRows)) continue;
+        const unsigned offset = count - len;
+        auto b = a;
+        b.first_position += offset;
+        b.q += offset * width;
+        b.gate += offset * width;
+        b.rows = len;
+        b.partial_floats = AttentionPartialFloats(heads, first + count, segment);
+        // The small-row implementation needs enough scratch for at least
+        // eight key tiles. Test exactly that and one word short. Every test
+        // here then needs a carry across strips, including the sliding ring.
+        if (budget) {
+          const auto fixed = heads * len * 16 * 10;
+          const auto per_tile = heads * ((packed ? 1024 : 0) + len * 272);
+          b.partial_floats = fixed + 8 * per_tile - (budget == 2);
+          check(hipMemset(scratch.p, 0xFF, b.partial_floats * sizeof(float)));
+        }
+        check(hipMemset(out.p, 0xFF, len * width * sizeof(float)));
+        check(hipMemset(scratch.p + b.partial_floats, 0xCC, 64));
+        WholeAttention(b, nullptr);
+        auto got = out.read(len * width);
+        if (budget) {
+          const auto top = scratch.read(1).front();
+          if ((budget == 1) != std::isfinite(top))
+            throw std::runtime_error("ordered attention used the wrong scratch path");
+        }
+        std::array<unsigned, 16> guard;
+        check(hipMemcpy(guard.data(), scratch.p + b.partial_floats, 64, hipMemcpyDeviceToHost));
+        for (auto v : guard)
+          if (v != 0xCCCCCCCCu) throw std::runtime_error("attention scratch overrun");
+        for (std::size_t j = 0; j < got.size(); ++j) {
+          const auto want = expected[offset * width + j];
+          if (!std::isfinite(want) || std::memcmp(&got[j], &want, sizeof(float))) {
+            std::fprintf(stderr, "whole first=%u rows=%u packed=%u item=%zu expected=%a got=%a\n",
+                         b.first_position, len, unsigned(packed), j, double(want), double(got[j]));
+            throw std::runtime_error("whole attention changed with batch shape");
+          }
+        }
+        ++cases;
+        total += got.size();
+      }
+    };
+    for (bool packed : {false, true}) {
+      split(0, 33, packed);
+      split(0, 257, packed);
+      split(253, 257, packed);
+      split(2047, max_rows, packed);
+      split(4345, 129, packed);
+      split(6144 - 32, 33, packed);
+      split(12288 - 32, 33, packed);
+      split(4444, 33, packed, 1);
+      split(4444, 33, packed, 2);
+      split(100088 - 128, 129, packed);
+      split(depth - 129, 129, packed);
+    }
+    q.write(std::vector<std::uint16_t>(129 * width, 0));
+    split(8181, 129, true);
+    // Only the first position of tile 258 is visible. Poison the rest
+    // of this tile. Global metadata is per 32 values. FP16 V is laid out
+    // by dimension then slot, unlike K.
+    constexpr auto tile = 258u;
+    for (auto* meta : {km.p, vm.p}) {
+      for (unsigned h = 0; h < heads; ++h) {
+        const auto offset = ((tile * heads + h) * kKeyTile + 1) * kHeadDim / kKvGroup;
+        check(hipMemset(meta + offset, 0xFF, (kKeyTile - 1) * kHeadDim / kKvGroup * 4));
+      }
+    }
+    split(tile * kKeyTile - 32, 33, true);
+    for (unsigned h = 0; h < heads; ++h) {
+      const auto offset = (tile * heads + h) * kHeadDim * kKeyTile;
+      check(hipMemset(k.p + offset + kHeadDim, 0xFF, (kKeyTile - 1) * kHeadDim * 2));
+      check(hipMemset2D(v.p + offset + 1, kKeyTile * 2, 0xFF, (kKeyTile - 1) * 2, kHeadDim));
+    }
+    split(tile * kKeyTile - 32, 33, false);
+    std::fprintf(stderr, "%u split comparisons, %zu attention values matched byte for byte\n",
+                 cases, total);
+    return 0;
+  }
+#endif
   for (const auto& c :
        std::array{Case{1, 15, 0, full}, Case{kMaxGemvRows, 512, 0, full},
                   Case{kMaxGemvRows + 1, 0, 0, full}, Case{31, 15, 0, full},
@@ -292,12 +388,16 @@ int run(bool timing) {
 }  // namespace
 
 int main(int argc, char** argv) {
-  if (argc > 2 || (argc == 2 && std::string_view(argv[1]) != "--bench"))
+  bool order = false;
+#if defined(STRATA_MUSE_CHECK_STAGE)
+  order = argc == 2 && std::string_view(argv[1]) == "--order";
+#endif
+  if (argc > 2 || (argc == 2 && !order && std::string_view(argv[1]) != "--bench"))
     return 2;
   int count = 0;
   if (hipGetDeviceCount(&count) != hipSuccess || !count) return 77;
   try {
-    return run(argc == 2);
+    return run(argc == 2, order);
   } catch (const std::exception& e) {
     std::fprintf(stderr, "%s\n", e.what());
     return 1;

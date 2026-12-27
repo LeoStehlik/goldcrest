@@ -119,7 +119,52 @@ static void test_input() {
     must_reject([&] { Pictures p(r); });
 }
 
-static void test_prefix() {
+#ifdef STRATA_MUSE_CHECK_ORDER
+// Verify can write beyond the accepted rows. Compare a partial commit and
+// its replacement with a full read, using all vocabulary scores.
+static void test_order(mg::Engine &engine) {
+    auto s = engine.NewSession();
+    PrefixCache cache(engine, 4 * MiB, 2, 20, 0);
+    Ids seq(322);
+    for (unsigned i = 0; i < seq.size(); ++i) seq[i] = (i * 3 + i / 7) % 16;
+    const auto append = [&](std::size_t end) {
+        while (s->position < end) {
+            const auto n = std::min<std::size_t>(40, end - s->position);
+            CHECK(engine.Prefill(*s, std::span(seq).subspan(s->position, n), {}));
+        }
+    };
+    append(280);
+    const Ids prefix(seq.begin(), seq.begin() + 280);
+    CHECK(cache.save(*s, prefix, {}));
+    append(320);
+    const auto want = s->logits;
+    const auto same = [&] {
+        CHECK(s->position == 320 && s->logits.size() == want.size());
+        CHECK(std::memcmp(s->logits.data(), want.data(), want.size() * sizeof(float)) == 0);
+    };
+    for (unsigned left : {1u, 16u, 17u}) {
+        CHECK(cache.restore(*s, prefix, {}) == prefix.size());
+        append(320 - left);
+        append(320);
+        same();
+    }
+    for (unsigned keep : {1u, 7u, 15u, 16u}) {
+        CHECK(cache.restore(*s, prefix, {}) == prefix.size());
+        append(304);
+        Ids proposal(seq.begin() + 304, seq.begin() + 320);
+        for (auto k = keep; k < proposal.size(); ++k) proposal[k] ^= 7;
+        mg::Engine::Sequence batch{s.get(), proposal};
+        engine.Verify(std::span(&batch, 1));
+        CHECK(s->position == 304);
+        engine.Accept(*s, keep - 1);
+        s->position += keep - 1;
+        append(320);
+        same();
+    }
+}
+#endif
+
+static void test_prefix(bool order = false) {
     mg::test::TinyModel files;
     mg::test::TinyDraft draft_files;
     std::string error;
@@ -130,7 +175,13 @@ static void test_prefix() {
     auto model = mg::rocm::DeviceModel::Upload(*weights, &error);
     auto assistant = mg::rocm::DraftModel::Upload(*draft, &error);
     CHECK(model && assistant);
+#ifdef STRATA_MUSE_CHECK_ORDER
+    model->whole_attention = order;
+#endif
     mg::Engine engine(std::move(model), std::move(assistant), {640, 40});
+#ifdef STRATA_MUSE_CHECK_ORDER
+    if (order) return test_order(engine);
+#endif
     auto s = engine.NewSession();
     PrefixCache cache(engine, 4 * MiB, 2, 20, 0);
     Ids a(230), b(160);
@@ -289,5 +340,8 @@ int main(int argc, char **) {
         int count = 0;
         if (hipGetDeviceCount(&count) != hipSuccess || !count) return 77;
         test_prefix();
+#ifdef STRATA_MUSE_CHECK_ORDER
+        test_prefix(true);
+#endif
     }
 }

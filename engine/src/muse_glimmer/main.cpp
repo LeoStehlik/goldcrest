@@ -15,6 +15,7 @@ static double elapsed(Clock::time_point start) {
 
 struct Options {
     std::string model, draft;
+    std::string attention_order = "auto";
 #ifdef STRATA_MUSE_LOOP_EXPERIMENT
     std::string adapter;
 #endif
@@ -32,6 +33,11 @@ struct Options {
             if (++i == argc) throw std::invalid_argument("missing value for " + key);
             const std::string value = argv[i];
             if (key == "--model") model = value;
+            else if (key == "--attention-order") {
+                if (value != "auto" && value != "whole")
+                    throw std::invalid_argument("expected --attention-order auto or whole");
+                attention_order = value;
+            }
 #ifdef STRATA_MUSE_LOOP_EXPERIMENT
             else if (key == "--loop-adapter") {
                 if (!adapter.empty() || value.empty()) throw std::invalid_argument("expected one loop adapter");
@@ -51,6 +57,13 @@ struct Options {
         if (!adapter.empty() && (vision || prompt_lookup))
             throw std::invalid_argument("experimental two-pass mode supports text without lookup only");
 #endif
+        if (attention_order == "whole") {
+#ifndef STRATA_MUSE_ATTENTION_ORDER
+            throw std::invalid_argument("whole attention needs the gfx1151 staged build");
+#endif
+            if (vision || prompt_lookup)
+                throw std::invalid_argument("whole attention supports text without lookup only");
+        }
         if (model.empty() || serve == inspect)
             throw std::invalid_argument("use --serve or --inspect, and --model INT4 [--dflash-model INT4-assistant]");
     }
@@ -96,6 +109,7 @@ static int start(const Options &o) {
 #ifdef STRATA_MUSE_LOOP_EXPERIMENT
                   << loop_info
 #endif
+                  << " attention_order=" << o.attention_order
                   << " vision=" << bool(vision) << '\n';
         return 0;
     }
@@ -110,6 +124,9 @@ static int start(const Options &o) {
     auto gpu = mg::rocm::DeviceModel::Upload(*target, &error);
     if (!gpu) throw std::runtime_error(error);
     target.reset();
+#ifdef STRATA_MUSE_ATTENTION_ORDER
+    gpu->whole_attention = o.attention_order == "whole";
+#endif
 #ifdef STRATA_MUSE_LOOP_EXPERIMENT
     if (!o.adapter.empty()) {
         mg::rocm::loop::Install(*gpu, loop_image);
@@ -139,6 +156,7 @@ static int start(const Options &o) {
               << loop_info
 #endif
               << " drafter=" << (engine.has_drafter() ? "dflash2" : "none")
+              << " attention_order=" << o.attention_order
               << " prompt_lookup=" << o.prompt_lookup
               << " images=" << bool(vision) << " weight_bytes=" << engine.WeightBytes()
               << " state_bytes=" << engine.SessionBytes() << " conversation_cache_mib=" << o.cache_mib

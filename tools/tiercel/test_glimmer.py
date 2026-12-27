@@ -112,6 +112,22 @@ class WeightTests(unittest.TestCase):
             if use_loop:
                 self.assertEqual(cfg["args"][cfg["args"].index("--loop-adapter") + 1], str(sidecar.resolve()))
 
+    def test_attention_order(self):
+        (self.folder / "config.json").write_text("{}")
+        params = ["--model", str(self.folder), "--exe", sys.executable, "--plan"]
+        for extra in ([], ["--attention-order", "auto"], ["--attention-order", "whole"]):
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                self.assertEqual(glimmer.main(params + extra), 0)
+            args = json.loads(out.getvalue())["args"]
+            if "whole" in extra:
+                self.assertEqual(args[args.index("--attention-order") + 1], "whole")
+            else:
+                self.assertNotIn("--attention-order", args)  # older executables
+        for bad in (["typo"], ["whole", "--vision"], ["whole", "--prompt-lookup"]):
+            with self.subTest(bad=bad), contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                glimmer.main(params + ["--attention-order"] + bad)
+
     def test_plan_and_auth(self):
         (self.folder / "config.json").write_text("{}")
         params = ["--model", str(self.folder), "--exe", sys.executable]

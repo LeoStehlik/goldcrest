@@ -56,6 +56,13 @@ def profile(args):
     worker = ["--model", str(model), "--ctx", str(args.context), "--chunk", str(args.chunk),
               "--conversation-cache-mib", str(args.cache_mib), "--conversation-cache-slots", str(args.cache_slots),
               "--conversation-cache-min-tokens", str(args.cache_min), "--min-free-mib", str(args.min_free_mib)]
+    order = getattr(args, "attention_order", "auto")
+    if order not in ("auto", "whole"):
+        raise ValueError("expected --attention-order auto or whole")
+    if order == "whole":
+        if args.vision or args.prompt_lookup:
+            raise ValueError("whole attention supports text without prompt lookup only")
+        worker += ["--attention-order", order]
     model_id = MODEL_ID
     if getattr(args, "loop_adapter", None) is not None:
         if not args.exe or exe.name != WORKER + "-loop":
@@ -99,6 +106,9 @@ def main(argv=None):
                         help="native is the default, with eight-bit activations and INT4 weights")
     cli.add_argument("--context", type=int, default=131072)
     cli.add_argument("--chunk", type=int, default=2048)
+    cli.add_argument("--attention-order", choices=("auto", "whole"), default="auto",
+                     help="whole uses the large-prefill reduction order for every target row "
+                          "(experimental text only, slower long-context generation)")
     cli.add_argument("--cache-mib", type=int, default=4096)
     cli.add_argument("--cache-slots", type=int, default=4)
     cli.add_argument("--cache-min", type=int, default=256)

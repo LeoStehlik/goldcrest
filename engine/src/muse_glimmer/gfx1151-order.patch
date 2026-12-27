@@ -1,0 +1,78 @@
+--- a/hip/device_model.hpp
++++ b/hip/device_model.hpp
+@@ -45,4 +45,6 @@
+   std::vector<DeviceLayer> layers;
+   std::size_t bytes{0};
++  /// Immutable after constructing the engine. Shared by prefill and Verify.
++  bool whole_attention{false};
+
+ private:
+--- a/hip/layers.hpp
++++ b/hip/layers.hpp
+@@ -182,4 +182,7 @@
+ /// does not depend on the batch. Longer batches take one pass per row.
+ void Attention(const AttentionArgs& args, hipStream_t stream);
++/// The native large-prefill order, including for single-row decode and Verify.
++/// This writes FP32 output and requires a separate quantization step.
++void WholeAttention(const AttentionArgs& args, hipStream_t stream);
+ /// Enough for rows that read at most `max_keys` keys, at positions below it or,
+ /// with a window, anywhere.
+--- a/hip/executor.cpp
++++ b/hip/executor.cpp
+@@ -266,3 +266,3 @@
+   for (const Run& run : runs) {
+-    if (run.rows > kMaxGemvRows ||
++    if (model_.whole_attention || run.rows > kMaxGemvRows ||
+         (!sliding && kGlobalSegments.Of(run.first_position + run.rows - 1) + 1 >=
+@@ -296,3 +296,4 @@
+     }
+-    Attention({.q = q,
++    const auto attention = model_.whole_attention ? WholeAttention : Attention;
++    attention({.q = q,
+                .gate = attn_gate_ + row * c.QDim(),
+--- a/hip/attention.hip.cpp
++++ b/hip/attention.hip.cpp
+@@ -678,21 +678,28 @@
+ }  // namespace
+
++#include "ordered_attention.hip.hpp"
++
++void WholeAttention(const AttentionArgs& a, hipStream_t stream) {
++  if (TryOrderedAttention(a, stream)) return;
++  const std::uint32_t row_blocks = (a.rows + kWaves - 1) / kWaves;
++  if (const auto tiles = StagedKvTiles(a)) {
++    auto staged = a;
++    auto* k = reinterpret_cast<std::uint16_t*>(a.partials);
++    staged.cache = {k, k + tiles * a.kv_heads * kTileValues, tiles};
++    StageKvKernel<<<tiles * a.kv_heads, kThreads, 0, stream>>>(a.cache,
++                                                             staged.cache);
++    CheckLaunch("StageKv");
++    WholeKernel<false><<<row_blocks * a.kv_heads, kThreads, 0, stream>>>(staged);
++  } else if (a.cache.packed)
++    WholeKernel<true><<<row_blocks * a.kv_heads, kThreads, 0, stream>>>(a);
++  else
++    HalfWindowKernel<<<(a.rows * a.kv_heads + kWholeWaves - 1) / kWholeWaves,
++                       kWholeWaves * kLanes, 0, stream>>>(a);
++  CheckLaunch("Attention");
++}
++
+ void Attention(const AttentionArgs& a, hipStream_t stream) {
+   if (a.rows > kMaxGemvRows) {
+-    const std::uint32_t row_blocks = (a.rows + kWaves - 1) / kWaves;
+-    if (const auto tiles = StagedKvTiles(a)) {
+-      auto staged = a;
+-      auto* k = reinterpret_cast<std::uint16_t*>(a.partials);
+-      staged.cache = {k, k + tiles * a.kv_heads * kTileValues, tiles};
+-      StageKvKernel<<<tiles * a.kv_heads, kThreads, 0, stream>>>(a.cache,
+-                                                               staged.cache);
+-      CheckLaunch("StageKv");
+-      WholeKernel<false><<<row_blocks * a.kv_heads, kThreads, 0, stream>>>(staged);
+-    } else if (a.cache.packed)
+-      WholeKernel<true><<<row_blocks * a.kv_heads, kThreads, 0, stream>>>(a);
+-    else
+-      HalfWindowKernel<<<(a.rows * a.kv_heads + kWholeWaves - 1) / kWholeWaves,
+-                         kWholeWaves * kLanes, 0, stream>>>(a);
+-    CheckLaunch("Attention");
++    WholeAttention(a, stream);
+     return;
+   }
