@@ -1,6 +1,6 @@
 # Skeptikal Strata for AMD Strix Halo
 
-**v0.2.34 · Qwen4 and Flash-Next R2.2 · Glimmer R5.3 preview · Linux x86-64 · Radeon 8060S (gfx1151)**
+**[Skeptikal Strata 2026.12.1 · Glimmer 1.5 Two-Pass Loop Adapter Preview](https://github.com/LeoStehlik/skeptikal-strata/releases/tag/v2026.12.1)**
 
 [**Qwen downloads**](https://github.com/LeoStehlik/skeptikal-strata/releases/tag/skeptikal-techie-v0.2.34-gfx1151-r2.2) · [**Glimmer R5.3**](https://github.com/LeoStehlik/skeptikal-strata/releases/tag/skeptikal-techie-v0.2.34-glimmer-1.5-gfx1151-r5.3) · [Qwen setup](docs/SKEPTIKAL_TECHIE.md#runtime) · [Glimmer setup](docs/MUSE_GLIMMER.md#install-the-linux-binary)
 
@@ -8,13 +8,26 @@ I’m Leo, the Skeptikal Techie. I maintain this independent fork of [Niko Veit�
 
 I care about how long an agent takes to get the job done. That includes reading a long prompt, calling tools and picking up a conversation again. Below you’ll find the binaries I tested, the numbers and the checks you can run yourself.
 
-**Choose one Linux build.** Qwen4 and Flash-Next are stable. Muse Glimmer 1.5 is a preview. Each archive has its own launch settings. You supply the weights and ROCm runtime.
+## Can an extra pass through 16 layers save a long reasoning trace?
+
+On two fresh sets of synthetic questions with fixed tool results, stock Glimmer got **131/144** immediate answers right. Our [two-pass loop adapter](docs/GLIMMER_T2.md) got **144/144**. Both workers wrote 395 tokens. The extra computation cost 152 seconds across those 144 requests.
+
+On the first 72, I also let stock Glimmer reason at xhigh. It got all 72 right. Two-pass immediate matched that score and finished **44 seconds earlier**. Compare like for like and stock is faster. I’d like to know where a second pass helps on your own tasks, especially where it loses a correct answer.
+
+[Run the comparison](docs/GLIMMER_T2.md#run-the-experiment) · [Share your results](https://github.com/LeoStehlik/skeptikal-strata/discussions/categories/show-and-tell) · [Report a bug](https://github.com/LeoStehlik/skeptikal-strata/issues/new)
+
+## Linux downloads
+
+Qwen4 and Flash-Next are stable. Muse Glimmer 1.5 is a preview. You supply the model weights and ROCm runtime. We test on Linux x86-64, Radeon 8060S (gfx1151).
 
 | Linux download | Model | What's enabled |
 | --- | --- | --- |
+| [Glimmer T2 2026.12.1](https://github.com/LeoStehlik/skeptikal-strata/releases/tag/v2026.12.1) | Meta Muse Glimmer 1.5 30B INT4, original packed weights | Native W4A8 by default. Download both archives to opt into two passes with the 122 MiB adapter. Text only. |
 | [Qwen4 Q8_0 + BF16 R2.2](https://github.com/LeoStehlik/skeptikal-strata/releases/download/skeptikal-techie-v0.2.34-gfx1151-r2.2/skeptikal-strata-v0.2.34-gfx1151-r2.2-qwen4-q8-bf16.tar.gz) | Qwen4-35B-A3B, Q8_0 backbone and BF16 per-layer embeddings | One pass, MTP depth 3, verified HIP projections, 8 GiB conversation cache, GDSF eviction and short prefix checkpoints |
 | [Flash-Next T2 R2.2](https://github.com/LeoStehlik/skeptikal-strata/releases/download/skeptikal-techie-v0.2.34-gfx1151-r2.2/skeptikal-strata-v0.2.34-gfx1151-r2.2-flash-next-t2.tar.gz) | Qwen3.8 Flash-Next UD-Q4_K_XL with Alexey Fateev’s loop adapter | Two passes with corrected GDN head order and DFlash2 up to eight tokens. Adaptive windows are opt-in with `--hybridspec`. |
 | [Muse Glimmer 1.5 R5.3 preview](https://github.com/LeoStehlik/skeptikal-strata/releases/download/skeptikal-techie-v0.2.34-glimmer-1.5-gfx1151-r5.3/skeptikal-strata-v0.2.34-gfx1151-glimmer-1.5-int4-r5.3.tar.gz) | Meta Muse Glimmer 1.5 30B INT4, packed safetensors | Native W4A8 for every prompt. 131,072 tokens, xhigh reasoning, optional DFlash-2. |
+
+Releases now use `year.month.sequence` across the fork. `v2026.12.1` is the first under this convention. The model version, target GPU and upstream Strata base (v0.2.34) have separate entries in the release details. Earlier tags and downloads keep their names.
 
 ## December 26 · Qwen R2.2 and Glimmer R5.3
 

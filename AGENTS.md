@@ -7,6 +7,8 @@ For this fork, open your PR against `LeoStehlik/skeptikal-strata`. Upstream has 
 
 > If the founder forgets the name of the project, please assist him. 😂🦅
 
+For [Skeptikal Strata 2026.12.1](docs/GLIMMER_T2.md), check the two-pass runtime with `python3 -ISB tools/tiercel/glimmer_loop_check.py --adapter "$T2"` and `python3 -ISB tools/tiercel/glimmer_t2_report.py`. The release includes the R5.3 single-pass worker and an opt-in Glimmer loop worker. Use `vYEAR.MONTH.SEQUENCE` for new tags across all models. Keep historical release names intact.
+
 For this fork’s **Skeptikal Techie gfx1151 releases**, start with [maintenance and verification](docs/STRIX_MAINTENANCE.md), [the Qwen profiles](docs/SKEPTIKAL_TECHIE.md) or [Muse Glimmer 1.5](docs/MUSE_GLIMMER.md). [Qwen R2.2](https://github.com/LeoStehlik/skeptikal-strata/releases/tag/skeptikal-techie-v0.2.34-gfx1151-r2.2) has separate Qwen4 and two-pass Flash-Next workers. [Glimmer R5.3](https://github.com/LeoStehlik/skeptikal-strata/releases/tag/skeptikal-techie-v0.2.34-glimmer-1.5-gfx1151-r5.3) ships one native W4A8 worker. Use R5.1 in a separate directory for historical mixed comparisons. Keep edit checkpoints out of release builds. Run `python3 -ISB tools/tiercel/maintenance_check.py --package --identity-only` in each unpacked folder. After installing its Python requirements run `python3 -IB tools/tiercel/api_check.py`. Glimmer also has `python3 -ISB tools/tiercel/glimmer_report.py --package`. The installer and catalog guidance below describes upstream.
 
 For [Qwen R2](docs/QWEN_R2.md), use a fresh state directory with the corrected Flash-Next head layout. Run `python3 tools/tiercel/qwen_r2_report.py` to check the evidence. Add `--archives DIR` only for the two original R2 downloads.

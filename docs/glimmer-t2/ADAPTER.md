@@ -1,4 +1,6 @@
-# Glimmer T2 · experimental adapter for Skeptikal Strata
+# Skeptikal Strata 2026.12.1 · Glimmer 1.5 Two-Pass Loop Adapter Preview
+
+[Matching runtime](https://github.com/LeoStehlik/skeptikal-strata/releases/tag/v2026.12.1) · [Install and compare](https://github.com/LeoStehlik/skeptikal-strata/blob/v2026.12.1/docs/GLIMMER_T2.md) · [Report your results](https://github.com/LeoStehlik/skeptikal-strata/discussions/categories/show-and-tell)
 
 This directory contains a learned second pass for [Meta’s Muse Glimmer 1.5 30B INT4](https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B-INT4/tree/a40eef960bfbb0afd41ced4ba1fc168f46d968bf). Keep the original three text weight shards and the optional official draft assistant in their own directories. The adapter needs a separate loop-enabled Linux worker for AMD gfx1151. Ordinary Strata and generic LoRA loaders cannot apply this file.
 

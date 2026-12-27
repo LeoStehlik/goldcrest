@@ -11,6 +11,10 @@ import subprocess
 import sys
 
 ROOT = Path(__file__).resolve().parents[2]
+VERSION = "2026.12.1"
+TAG = "v" + VERSION
+UPSTREAM = {"version": "v0.2.34", "commit": "eb6613fa60b2cf8ce565bd240950988ff67baf22"}
+ADAPTER = "1e30a760d3b4937a623d75713c6cdb13f6b8e2b89d411e03d21c69abf12ea411"
 TARGET = "muse-glimmer-1.5-30b-int4"
 STOCK = "strata-muse-glimmer"
 LOOP = STOCK + "-loop"
@@ -55,6 +59,15 @@ def verify_files(root):
     return seen
 
 
+def check_release(info, key):
+    require(info.get("version") == VERSION and info.get("tag") == TAG
+            and info.get("upstream_base") == UPSTREAM, "different preview release")
+    revision = info.get(key)
+    require(isinstance(revision, str) and len(revision) == 40
+            and all(c in "0123456789abcdef" for c in revision), "invalid source revision")
+    return revision
+
+
 def check_workers(root):
     files = verify_files(root)
     require({Path("BUILD.json"), Path("tools/tiercel/glimmer.py"), Path("terminal/serve/server.py"),
@@ -65,6 +78,7 @@ def check_workers(root):
              Path("tools/tiercel/glimmer_t2_boundary.py"), Path("docs/glimmer-t2/systems.json")}
             <= files, "incomplete launcher")
     info = json.loads((root / "BUILD.json").read_text())
+    revision = check_release(info, "source")
     require(info["base_revision"] == BASE and info["model_source"] == GUFO, "different base revision")
     require(info["default_precision"] == "native" and info["default_passes"] == 1
             and info["gpu"] == "gfx1151" and info["dflash_taps"] == [1, 13, 41, 53, 65]
@@ -75,22 +89,25 @@ def check_workers(root):
         require(name in files and info["binaries"][exe] == digest and sha(root / name) == digest,
                 f"unverified {exe}")
     require(not any(p.suffix in (".safetensors", ".pt", ".gguf") for p in files), "unexpected weights")
-    print("Both worker files match. Stock R5.3 is the default.")
+    print(f"Both workers match {TAG} at {revision}. The native single-pass worker is the default.")
+    return revision
 
 
-def check_adapter(folder):
+def check_adapter(folder, revision):
     files = verify_files(folder)
     expected = {"ADAPTER.json", "adapter.json", "adapter.safetensors", "README.md",
                 "LICENSE", "USAGE_POLICY.md", "LICENSE.basalt"}
     require(files == {Path(f) for f in expected}, "unexpected adapter manifest contents")
     meta = json.loads((folder / "ADAPTER.json").read_text())
+    require(check_release(meta, "code") == revision, "adapter and runtime source revisions differ")
+    require(meta["label"] == "pilotA" and meta["step"] == 150, "different adapter checkpoint")
     require(meta["base_revision"] == BASE and meta["worker_sha256"] == DIGESTS[LOOP],
             "adapter target mismatch")
     path = folder / "adapter.safetensors"
     require({Path(path.name), Path("adapter.json")} <= files and
             {p for p in files if p.suffix == ".safetensors"} == {Path(path.name)},
             "expected one FP32 adapter")
-    require(sha(path) == meta["sha256"] and sha(path.with_suffix(".json")) == CONFIG,
+    require(sha(path) == meta["sha256"] == ADAPTER and sha(path.with_suffix(".json")) == CONFIG,
             "adapter or configuration mismatch")
     with path.open("rb") as fd:
         n = struct.unpack("<Q", fd.read(8))[0]
@@ -146,8 +163,8 @@ def main():
     parser.add_argument("--adapter", type=Path, help="directory containing the unpacked sidecar")
     parser.add_argument("--model", type=Path, help="also run CPU inspection of the local Meta INT4 directory")
     args = parser.parse_args()
-    check_workers(ROOT)
-    path = check_adapter(args.adapter.resolve()) if args.adapter else None
+    revision = check_workers(ROOT)
+    path = check_adapter(args.adapter.resolve(), revision) if args.adapter else None
     if args.model:
         check_plan(ROOT, args.model.resolve(), path)
 

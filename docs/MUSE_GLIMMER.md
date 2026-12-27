@@ -1,5 +1,7 @@
 # Muse Glimmer 1.5 on Skeptikal Strata
 
+For **[Glimmer 1.5 Two-Pass Loop Adapter Preview](GLIMMER_T2.md)** use the [2026.12.1 release](https://github.com/LeoStehlik/skeptikal-strata/releases/tag/v2026.12.1). Its runtime includes the stock worker below and a second, loop-enabled worker. Start in a separate directory and follow the two-pass guide.
+
 **Experimental Linux x86-64 build for the Radeon 8060S (gfx1151).** R5.3 ships a single native HIP worker for Meta’s Muse Glimmer 1.5 30B INT4, tested on a Ryzen AI Max+ 395 with 128 GB of unified memory. The Qwen releases are separate.
 
 [Download R5.3](https://github.com/LeoStehlik/skeptikal-strata/releases/tag/skeptikal-techie-v0.2.34-glimmer-1.5-gfx1151-r5.3) · [Precision comparison](bench-results/2026-12-25-glimmer-r52-gfx1151/README.md) · [Maintenance notes](STRIX_MAINTENANCE.md) · [Previous R5.1](https://github.com/LeoStehlik/skeptikal-strata/releases/tag/skeptikal-techie-v0.2.34-glimmer-1.5-gfx1151-r5.1)

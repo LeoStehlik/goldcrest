@@ -87,8 +87,10 @@ def runtime(args, revision, dest):
                        stdin=tmp, check=True)
     subprocess.run(["cmake", "--install", args.loop, "--prefix", dest], check=True)
     shutil.copy2(args.native / check.STOCK, dest / "bin" / check.STOCK)
-    shutil.copy2(dest / "docs" / "GLIMMER_T2.md", dest / "README.md")
-    identity = dict(source=revision, base_revision=check.BASE, model_source=check.GUFO,
+    guide = (dest / "docs" / "GLIMMER_T2.md").read_text(encoding="utf-8")
+    (dest / "README.md").write_text(guide.replace("](glimmer-t2/", "](docs/glimmer-t2/"), encoding="utf-8")
+    identity = dict(version=check.VERSION, tag=check.TAG, upstream_base=check.UPSTREAM,
+                    source=revision, base_revision=check.BASE, model_source=check.GUFO,
                     binaries=check.DIGESTS, gpu="gfx1151", backend="hip", arch="muse_glimmer",
                     status="experimental", prefill="gfx1151-r5-native", default_precision="native",
                     default_passes=1, default_adapter=None, pass_two=[18, 34],
@@ -111,7 +113,8 @@ def sidecar(args, revision, dest):
                   and meta["recipe"]["base"] == check.BASE,
                   "not the declared development selection")
     label = meta["name"]
-    check.require(label in {"pilotA", "cloudA", "cloudB", "cloudC"}, "unknown recipe")
+    check.require(label == "pilotA" and record["step"] == 150 and check.sha(checkpoint) == check.ADAPTER,
+                  "this release needs the selected local checkpoint")
     dest.mkdir()
     shutil.copyfile(checkpoint, dest / "adapter.safetensors")
     shutil.copyfile(checkpoint.with_suffix(".json"), dest / "adapter.json")
@@ -120,7 +123,8 @@ def sidecar(args, revision, dest):
     for file in ("LICENSE", "USAGE_POLICY.md"):
         check.require(check.sha(args.model / file) == weights["files"][file]["sha256"], "base notices differ")
         shutil.copyfile(args.model / file, dest / file)
-    provenance = dict(label=label, step=record["step"], sha256=check.sha(checkpoint),
+    provenance = dict(version=check.VERSION, tag=check.TAG, upstream_base=check.UPSTREAM,
+                      label=label, step=record["step"], sha256=check.sha(checkpoint),
                       worker_sha256=check.DIGESTS[check.LOOP], base_revision=check.BASE,
                       code=revision, base_model=weights["repo"], training_recipe=meta["recipe"],
                       training_data_sha256=meta["train"], learning_rates_sha256=meta["lr_schedule"],
@@ -130,7 +134,7 @@ def sidecar(args, revision, dest):
     docs = ROOT / "docs/glimmer-t2"
     shutil.copyfile(docs / "ADAPTER.md", dest / "README.md")
     manifest(dest)
-    check.check_adapter(dest)
+    check.check_adapter(dest, revision)
 
 
 def main():
@@ -148,13 +152,13 @@ def main():
     rev = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
     subprocess.run(["git", "diff", "--exit-code", rev, "--", *PATHS], cwd=ROOT, check=True)
     args.out.mkdir(exist_ok=True, parents=True)
-    name = "skeptikal-strata-glimmer-1.5-t2-gfx1151-" + rev[:12]
+    name = f"skeptikal-strata-{check.VERSION}-glimmer-1.5-t2-linux-x86_64-gfx1151"
     with tempfile.TemporaryDirectory(dir=args.out) as temp:
         dest = Path(temp) / name
         runtime(args, rev, dest)
         cmd = [sys.executable, "-ISB", dest / "tools/tiercel/glimmer_loop_check.py", "--model", args.model]
         if args.adapter:
-            adapter = Path(temp) / ("glimmer-t2-" + check.sha(args.adapter)[:12])
+            adapter = Path(temp) / f"glimmer-t2-{check.VERSION}-muse-1.5-int4-adapter"
             sidecar(args, rev, adapter)
             cmd += ["--adapter", adapter]
         subprocess.run(cmd, check=True)

@@ -167,8 +167,8 @@ def systems(data):
 
 def worker_args(weights, adapter, draft=True):
     """Verify local archives before launching either research worker."""
-    check.check_workers(ROOT)
-    weight = check.check_adapter(adapter) if adapter else None
+    revision = check.check_workers(ROOT)
+    weight = check.check_adapter(adapter, revision) if adapter else None
     exe = ROOT / 'bin' / (check.LOOP if weight else check.STOCK)
     command = [str(exe), '--serve', '--model', str(weights / 'INT4'), '--ctx', '131072',
                '--chunk', '2048', '--conversation-cache-mib', '4096',

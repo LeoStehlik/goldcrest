@@ -1,4 +1,6 @@
-# Glimmer T2 on Strix Halo
+# Skeptikal Strata 2026.12.1 · Glimmer 1.5 Two-Pass Loop Adapter Preview
+
+[Download both archives](https://github.com/LeoStehlik/skeptikal-strata/releases/tag/v2026.12.1) · [Adapter details](glimmer-t2/ADAPTER.md) · [Share results](https://github.com/LeoStehlik/skeptikal-strata/discussions/categories/show-and-tell) · [Report a bug](https://github.com/LeoStehlik/skeptikal-strata/issues/new)
 
 **An opt-in experiment for Linux on the Radeon 8060S (gfx1151).** A 122.42 MiB adapter lets Muse Glimmer 1.5 revisit 16 layers while reusing Meta’s packed INT4 matrices. The downloadable weights for the target and the optional DFlash-2 assistant stay with their original publisher. This experiment runs text only and adds no chat history service.
 
@@ -25,18 +27,37 @@ We also tested a change to the date in the chat template, a single input ID. Wit
 
 ## Run the experiment
 
-Use the two unpacked archives in separate directories. Run the following in the unpacked runtime directory. Use a Linux Python 3.12 environment with the C++ runtime, OpenSSL and a compatible gfx1151 build of ROCm. Our test environment used ROCm 7.14.1. Set `ROCM_PATH` to your installation root.
+Use Linux x86-64, Python 3.12, the C++ runtime, OpenSSL and a compatible gfx1151 build of ROCm. Our test machine has 128 GB of unified memory and ROCm 7.14.1. The runtime includes both workers. The adapter ships separately. Keep Meta’s original weights in their own directory.
+
+Start in a new empty directory. These commands download the two release archives and verification records, verify their checksums and put you inside the unpacked runtime.
 
 ```bash
-export LD_LIBRARY_PATH="$ROCM_PATH/lib:$ROCM_PATH/lib/rocm_sysdeps/lib:$LD_LIBRARY_PATH"
+set -e
+url='https://github.com/LeoStehlik/skeptikal-strata/releases/download/v2026.12.1'
+runtime='skeptikal-strata-2026.12.1-glimmer-1.5-t2-linux-x86_64-gfx1151'
+adapter='glimmer-t2-2026.12.1-muse-1.5-int4-adapter'
+for asset in SHA256SUMS "$runtime.tar.gz" "$adapter.tar.gz" glimmer-t2-checks.json; do
+  curl -fLSs --retry 3 "$url/$asset" -o "$asset"
+done
+sha256sum --strict --check SHA256SUMS
+tar -xzf "$runtime.tar.gz"
+tar -xzf "$adapter.tar.gz"
+export T2="$PWD/$adapter"
+cd "$runtime"
+```
+
+Set `ROCM_PATH` to your installation root. Set `MODELS` to the directory that holds `INT4` and optionally `INT4-assistant`. The first four checks work without model weights.
+
+```bash
+export LD_LIBRARY_PATH="${ROCM_PATH:?Set ROCM_PATH to your ROCm installation}/lib:$ROCM_PATH/lib/rocm_sysdeps/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 export MODELS="$HOME/models/muse-glimmer-1.5"
-export T2="/path/to/unpacked-adapter-directory"
 
 # The manifest covers every file in this worker archive.
 sha256sum --quiet --check SHA256SUMS
 python3 -ISB tools/tiercel/glimmer_loop_check.py --adapter "$T2"
 python3 -ISB tools/tiercel/glimmer_t2_report.py
 python3 -ISB docs/glimmer-t2/serving-audit.py
+# Add --download to the next command to fetch missing model files from Meta's repositories.
 python3 -ISB tools/tiercel/glimmer_weights.py "$MODELS" --draft
 python3 -ISB tools/tiercel/glimmer_loop_check.py --adapter "$T2" --model "$MODELS/INT4"
 ```
@@ -174,6 +195,14 @@ The assistant stayed loaded for both settings. One T2 answer hit its limit of 1,
 Each visit owns its KV state and keeps the original layer’s attention type and rotary settings. The added core has a rank-32 entry, four mixers and rank-16 updates on seven projections per repeated layer. FP32 adapter math runs alongside the native W4A8 base. The global KV cache remains packed into four bits and the sliding cache remains FP16. Each DFlash feature comes from the final visit to the corresponding physical layer. The five assistant taps move from 1, 13, 25, 37, 49 to 1, 13, 41, 53, 65.
 
 In our test the runtime reported 916,455,424 bytes of state for stock and 1,159,725,056 for T2 at 131,072 context. This is separate from the adapter and transient working buffers. A second resident process requires its own model allocation. The worker does not accept `--vision` or `--prompt-lookup` with a sidecar.
+
+## Help test the preview
+
+Try a short question you can grade independently. Run exactly the same input with and without `--adapter`. Keep the answer mode, draft setting and output allowance fixed. Report both outcomes, including the cases where the extra pass lost a correct answer.
+
+* [Show and tell](https://github.com/LeoStehlik/skeptikal-strata/discussions/categories/show-and-tell) is for measurements. Include the tag, GPU, ROCm version, model revision, mode, token counts, elapsed time and how you checked the answers.
+* [Issues](https://github.com/LeoStehlik/skeptikal-strata/issues/new) is for broken installs, crashes or reproducible wrong results. Include a small synthetic example, the expected answer and the termination cause. Remove API keys, private messages and customer data.
+* [Q&A](https://github.com/LeoStehlik/skeptikal-strata/discussions/categories/q-a) is open for setup questions.
 
 ## Rebuild from the source checkout
 
