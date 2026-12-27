@@ -1,0 +1,54 @@
+diff --git a/engine/src/muse_glimmer/decode.hpp b/engine/src/muse_glimmer/decode.hpp
+index 30fbd922a..d82fa1d04 100644
+--- a/engine/src/muse_glimmer/decode.hpp
++++ b/engine/src/muse_glimmer/decode.hpp
+@@ -3,2 +3,3 @@
+ #include "prefix.hpp"
++#include "taplab.hpp"
+ #include "protocol.hpp"
+@@ -67,2 +68,3 @@ public:
+             if (!emit(anchor)) break;
++            taplab::probe.sample(engine,s,anchor,sampler,stats.count-1);
+             const auto room = std::min<std::size_t>(mg::Engine::kMaxDrafts, r.max_new - stats.count);
+@@ -88,2 +90,4 @@ public:
+             }
++            taplab::probe.change(s,batch);
++            const auto prior_accepted=stats.accepted;
+             stats.offered += batch.size() - 1;
+@@ -94,2 +98,3 @@ public:
+             engine.Verify(std::span(&seq, 1));
++            taplab::probe.next(engine,s,anchor);
+             // The verification buffer remains live until the next forward.
+@@ -115,2 +120,3 @@ public:
+             s.position += static_cast<std::uint32_t>(kept - 1);
++            taplab::probe.committed(s,kept,batch.size(),stats.accepted-prior_accepted,pending,done);
+             if (done) return stats;
+diff --git a/engine/src/muse_glimmer/main.cpp b/engine/src/muse_glimmer/main.cpp
+index 169f6fe7d..3de190d5e 100644
+--- a/engine/src/muse_glimmer/main.cpp
++++ b/engine/src/muse_glimmer/main.cpp
+@@ -126,3 +126,3 @@ static int start(const Options &o) {
+         if (gpu->two_pass)
+-            for (auto &id : assistant->config.target_layers) id = mg::rocm::loop::last_visit(id);
++            for (auto &id : assistant->config.target_layers) id = id == 25 && taplab::first() ? 25 : mg::rocm::loop::last_visit(id);
+ #endif
+@@ -163,2 +163,3 @@ static int start(const Options &o) {
+             auto r = Request::parse(line, o.context, engine.config().vocab_size);
++            taplab::probe.start();
+             const auto start = Clock::now();
+@@ -175,2 +176,3 @@ static int start(const Options &o) {
+             if (reused) std::cout << "RESUME " << reused << '\n' << std::flush;
++            if (reused) taplab::probe.saved(*session,"restored");
+             bool cancelled = false;
+@@ -179,2 +181,3 @@ static int start(const Options &o) {
+                 auto count = std::min<std::size_t>(o.chunk, r.ids.size() - at);
++                if (at < taplab::probe.split) count=std::min<std::size_t>(count,taplab::probe.split-at);
+                 if (commands.cancelled()) { cancelled = true; break; }
+@@ -190,2 +193,3 @@ static int start(const Options &o) {
+             if (!cancelled) {
++                taplab::probe.saved(*session,"ready");
+                 if (r.cache && r.checkpoint && reused != r.ids.size()) cache.save(*session, r.ids, pictures.keys);
+@@ -201,2 +205,3 @@ static int start(const Options &o) {
+             if (!r.cache || !r.checkpoint) { live.clear(); live_images.clear(); }
++            taplab::probe.close();
+             std::cout << "DONE " << result.count << ' ' << r.ids.size() << ' ' << read << ' '

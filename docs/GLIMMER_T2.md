@@ -203,6 +203,10 @@ The assistant stayed loaded for both settings. One T2 answer hit its limit of 1,
 
 Each visit owns its KV state and keeps the original layer’s attention type and rotary settings. The added core has a rank-32 entry, four mixers and rank-16 updates on seven projections per repeated layer. FP32 adapter math runs alongside the native W4A8 base. The global KV cache remains packed into four bits and the sliding cache remains FP16. Each DFlash feature comes from the final visit to the corresponding physical layer. The five assistant taps move from 1, 13, 25, 37, 49 to 1, 13, 41, 53, 65.
 
+We [compared the two visits to layer 25](bench-results/2026-12-27-glimmer-t2-tap25/README.md) at 300 fixed positions. The number of useful draft tokens tied at 285 positions. Visit 25 won eight, visit 41 won seven. We kept visit 41. Both passed a forced rejection in the middle of a draft.
+
+When checking an edited prefix, record how many rows the last prefill batch contained. After restoring 100,088 tokens and adding one, all 17 continuation IDs matched an ordinary cold read. The first fresh scores differed. A new worker with the same one-row tail matched both the scores and the live KV we checked. The [same effect occurs without the adapter](bench-results/2026-12-27-glimmer-t2-tap25/README.md#narrowing-down-the-score-difference).
+
 In our test the runtime reported 916,455,424 bytes of state for stock and 1,159,725,056 for T2 at 131,072 context. This is separate from the adapter and transient working buffers. A second resident process requires its own model allocation. The worker does not accept `--vision` or `--prompt-lookup` with a sidecar.
 
 ## Help test the preview

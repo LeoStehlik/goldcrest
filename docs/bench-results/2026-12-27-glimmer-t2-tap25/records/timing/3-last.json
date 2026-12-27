@@ -1,0 +1,65 @@
+{
+  "arm": "last",
+  "rep": 3,
+  "binary": "8e56e600fb9538fca57d3cab511cad6174bb6e9418b0931d560684ddcb65235b",
+  "start": {
+    "MemAvailable": 90579,
+    "SwapFree": 7710,
+    "amdgpu_mC": 67000,
+    "k10temp_mC": 79500
+  },
+  "runs": [
+    {
+      "name": "dispatch-01",
+      "inputs": 1609,
+      "prompt_sha256": "440d0073c451705c7780b0d62e39c890c9a4c8c6936c19364757554569ea7447",
+      "tokens": 131,
+      "sha256": "7e1f4506e3ad97a19429e724fa2d9cbe9c20ff8b477c059114af5c3283898859",
+      "prefill_ms": 3137.132,
+      "decode_ms": 1718.034,
+      "finish": "eos",
+      "accepted": 115,
+      "offered": 218,
+      "reused": 0,
+      "fresh": 1609,
+      "wall_ms": 4855.289
+    },
+    {
+      "name": "review-grouping",
+      "inputs": 258,
+      "prompt_sha256": "4c670ea49647b49ebed54d0a066a077be0e471a56d1cd4381ecca89be779dad5",
+      "tokens": 1280,
+      "sha256": "5fa176ababf0cfdc93ed9854d74c62abe0409694a828f5bd9a9c7e61232ae9b4",
+      "prefill_ms": 693.388,
+      "decode_ms": 28157.815,
+      "finish": "length",
+      "accepted": 1009,
+      "offered": 2963,
+      "reused": 0,
+      "fresh": 258,
+      "wall_ms": 28851.321
+    },
+    {
+      "name": "py-gaps",
+      "inputs": 263,
+      "prompt_sha256": "66724eb2d95b0eeea7e152dc4186529279d151ae341eef89b64d5b8cb4c4918d",
+      "tokens": 1016,
+      "sha256": "5fc2fc3b58cd8e08291ddcaf96e44d12e5a322f1fff7003dc16cc04c0e6dd5a2",
+      "prefill_ms": 695.665,
+      "decode_ms": 18706.323,
+      "finish": "eos",
+      "accepted": 836,
+      "offered": 2106,
+      "reused": 0,
+      "fresh": 263,
+      "wall_ms": 19402.108
+    }
+  ],
+  "info": "INFO engine=strata-muse-glimmer arch=muse_glimmer backend=hip model=muse-glimmer-1.5-30b layers=52 vocab=202048 parallel=1 batch_slots=0 kv_dtype=int4_global_f16_window chunk=2048 passes=2 visits=68 loop_sha256=1e30a760d3b4937a623d75713c6cdb13f6b8e2b89d411e03d21c69abf12ea411 drafter=dflash2 prompt_lookup=0 images=0 weight_bytes=16246360064 state_bytes=1159725056 conversation_cache_mib=4096 conversation_cache_slots=4 gdsf=1",
+  "end": {
+    "MemAvailable": 72379,
+    "SwapFree": 7710,
+    "amdgpu_mC": 77000,
+    "k10temp_mC": 78500
+  }
+}

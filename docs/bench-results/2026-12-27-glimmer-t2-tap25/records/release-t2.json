@@ -1,0 +1,38 @@
+{
+  "binary": "8e56e600fb9538fca57d3cab511cad6174bb6e9418b0931d560684ddcb65235b",
+  "info": "INFO engine=strata-muse-glimmer arch=muse_glimmer backend=hip model=muse-glimmer-1.5-30b layers=52 vocab=202048 parallel=1 batch_slots=0 kv_dtype=int4_global_f16_window chunk=2048 passes=2 visits=68 loop_sha256=1e30a760d3b4937a623d75713c6cdb13f6b8e2b89d411e03d21c69abf12ea411 drafter=dflash2 prompt_lookup=0 images=0 weight_bytes=16246360064 state_bytes=1159725056 conversation_cache_mib=4096 conversation_cache_slots=4 gdsf=1",
+  "results": {
+    "dispatch-01": {
+      "prompt_sha256": "440d0073c451705c7780b0d62e39c890c9a4c8c6936c19364757554569ea7447",
+      "full": "9147ed8f69052b0a635c9a0c10572e9e0821eee3a66a3d19a68b74f900f53534",
+      "single": "9147ed8f69052b0a635c9a0c10572e9e0821eee3a66a3d19a68b74f900f53534",
+      "first_changed": null,
+      "full_n": 16,
+      "single_n": 16
+    },
+    "review-grouping": {
+      "prompt_sha256": "4c670ea49647b49ebed54d0a066a077be0e471a56d1cd4381ecca89be779dad5",
+      "full": "7d06bd9b0f0560d5d102130c001ba261d77ae3a2a55be0dc0d8458a9dbc46773",
+      "single": "7d06bd9b0f0560d5d102130c001ba261d77ae3a2a55be0dc0d8458a9dbc46773",
+      "first_changed": null,
+      "full_n": 16,
+      "single_n": 16
+    },
+    "py-gaps": {
+      "prompt_sha256": "66724eb2d95b0eeea7e152dc4186529279d151ae341eef89b64d5b8cb4c4918d",
+      "full": "ab9a8e4bf4cf0717fbd13476c351de6f4cd64f4c90b86328a18551e2451c117c",
+      "single": "ab9a8e4bf4cf0717fbd13476c351de6f4cd64f4c90b86328a18551e2451c117c",
+      "first_changed": null,
+      "full_n": 16,
+      "single_n": 16
+    },
+    "edge": {
+      "prompt_sha256": "f5b01670a173e9d3bfa5cf48bdea4ffb5042762868570cf68d8989d9186fe463",
+      "full": "be567eb1c1f19da88eb863ec46d135fa2ffb5bb97e9d66e57b8fc959d899423d",
+      "single": "be567eb1c1f19da88eb863ec46d135fa2ffb5bb97e9d66e57b8fc959d899423d",
+      "first_changed": null,
+      "full_n": 16,
+      "single_n": 16
+    }
+  }
+}

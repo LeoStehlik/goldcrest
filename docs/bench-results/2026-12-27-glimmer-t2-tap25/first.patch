@@ -1,0 +1,13 @@
+diff --git a/engine/src/muse_glimmer/main.cpp b/engine/src/muse_glimmer/main.cpp
+index 169f6fe7d..e5c06ab9f 100644
+--- a/engine/src/muse_glimmer/main.cpp
++++ b/engine/src/muse_glimmer/main.cpp
+@@ -124,7 +124,7 @@ static int start(const Options &o) {
+         // Model file IDs address the original layers. DFlash needs the final
+         // residual for each physical layer, including the repeated layer 25.
+         if (gpu->two_pass)
+-            for (auto &id : assistant->config.target_layers) id = mg::rocm::loop::last_visit(id);
++            for (auto &id : assistant->config.target_layers) id = id == 25 ? 25 : mg::rocm::loop::last_visit(id);
+ #endif
+         draft.reset();
+     }

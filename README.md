@@ -49,7 +49,7 @@ On **144 fresh synthetic questions** with fixed tool results, stock got **131** 
 
 **No GPU?** Run `python3 -ISB tools/tiercel/glimmer_t2_report.py` from the repository root to check the saved measurements with the Python standard library. To [replay LARCH on Strix Halo](docs/GLIMMER_T2.md#replay-a-recorded-answer), use `--seed 12252026 --mode immediate --case changes-03`.
 
-[Install and run](docs/GLIMMER_T2.md#run-the-experiment) · [Engineering notes](https://github.com/LeoStehlik/skeptikal-strata/discussions/1) · [Share results](https://github.com/LeoStehlik/skeptikal-strata/discussions/categories/show-and-tell) · [Report a bug](https://github.com/LeoStehlik/skeptikal-strata/issues/new) · [Cite this release](CITATION.cff)
+[Install and run](docs/GLIMMER_T2.md#run-the-experiment) · [Engineering notes](https://github.com/LeoStehlik/skeptikal-strata/discussions/1) · [DFlash and cache checks](docs/bench-results/2026-12-27-glimmer-t2-tap25/README.md) · [Share results](https://github.com/LeoStehlik/skeptikal-strata/discussions/categories/show-and-tell) · [Report a bug](https://github.com/LeoStehlik/skeptikal-strata/issues/new) · [Cite this release](CITATION.cff)
 
 ## Linux downloads
 

@@ -1,0 +1,44 @@
+{
+  "warm": {
+    "tokens": 3,
+    "sha256": "168097db38e18837010e3ff7d7638c1025f28499fda2e00ef388c05d3701e338",
+    "finish": "eos",
+    "prompt_sha256": "0dfda1a27881616f72be46b5b87e0b735ab9099baba4aaa1cc958da2600b7eaf"
+  },
+  "cold": {
+    "tokens": 18,
+    "sha256": "66e661e49d7796f53a4db676cbaadad1cd2d5ae316587ff7d3665ada81aa6a7c",
+    "finish": "eos",
+    "prompt_sha256": "1c7934071a400347a1d9dd55b1af9f87d37d9fb5b32cf79ced3bd69088a91f81"
+  },
+  "away": {
+    "tokens": 2,
+    "sha256": "fbb524db1906fc249f93a54495eab79049ff8ce2d832f398279c6e0ba2b03b08",
+    "finish": "eos",
+    "prompt_sha256": "be7d19145a1d6cdfd1b1fbacb3d1409d61a22244e13af17bed1c881754d88468"
+  },
+  "return": {
+    "tokens": 18,
+    "sha256": "66e661e49d7796f53a4db676cbaadad1cd2d5ae316587ff7d3665ada81aa6a7c",
+    "finish": "eos",
+    "prompt_sha256": "1c7934071a400347a1d9dd55b1af9f87d37d9fb5b32cf79ced3bd69088a91f81"
+  },
+  "dispatch-01": {
+    "tokens": 131,
+    "sha256": "7e1f4506e3ad97a19429e724fa2d9cbe9c20ff8b477c059114af5c3283898859",
+    "finish": "eos",
+    "prompt_sha256": "440d0073c451705c7780b0d62e39c890c9a4c8c6936c19364757554569ea7447"
+  },
+  "review-grouping": {
+    "tokens": 1280,
+    "sha256": "5fa176ababf0cfdc93ed9854d74c62abe0409694a828f5bd9a9c7e61232ae9b4",
+    "finish": "length",
+    "prompt_sha256": "4c670ea49647b49ebed54d0a066a077be0e471a56d1cd4381ecca89be779dad5"
+  },
+  "py-gaps": {
+    "tokens": 1016,
+    "sha256": "5fc2fc3b58cd8e08291ddcaf96e44d12e5a322f1fff7003dc16cc04c0e6dd5a2",
+    "finish": "eos",
+    "prompt_sha256": "66724eb2d95b0eeea7e152dc4186529279d151ae341eef89b64d5b8cb4c4918d"
+  }
+}
