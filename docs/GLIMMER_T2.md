@@ -1,6 +1,6 @@
 # Skeptikal Strata 2026.12.1 · Glimmer 1.5 Two-Pass Loop Adapter Preview
 
-[Download both archives](https://github.com/LeoStehlik/skeptikal-strata/releases/tag/v2026.12.1) · [Adapter details](glimmer-t2/ADAPTER.md) · [Share results](https://github.com/LeoStehlik/skeptikal-strata/discussions/categories/show-and-tell) · [Report a bug](https://github.com/LeoStehlik/skeptikal-strata/issues/new)
+[Download both archives](https://github.com/LeoStehlik/skeptikal-strata/releases/tag/v2026.12.1) · [Hugging Face model card](https://huggingface.co/skeptikaltechie/Muse-Glimmer-1.5-30B-INT4-Two-Pass-Loop-Adapter) · [Adapter details](glimmer-t2/ADAPTER.md) · [Share results](https://github.com/LeoStehlik/skeptikal-strata/discussions/categories/show-and-tell) · [Report a bug](https://github.com/LeoStehlik/skeptikal-strata/issues/new)
 
 **An opt-in experiment for Linux on the Radeon 8060S (gfx1151).** A 122.42 MiB adapter lets Muse Glimmer 1.5 revisit 16 layers while reusing Meta’s packed INT4 matrices. The downloadable weights for the target and the optional DFlash-2 assistant stay with their original publisher. This experiment runs text only and adds no chat history service.
 
@@ -44,6 +44,15 @@ tar -xzf "$runtime.tar.gz"
 tar -xzf "$adapter.tar.gz"
 export T2="$PWD/$adapter"
 cd "$runtime"
+```
+
+If you already have this runtime, you can get just the adapter with the [Hugging Face CLI](https://huggingface.co/docs/huggingface_hub/guides/cli). Run the following in the unpacked runtime directory on a case-sensitive filesystem. Keep both `ADAPTER.json` (training record) and `adapter.json` (loop configuration). The Hub includes the original GitHub adapter directory and checksum manifest.
+
+```bash
+hf download skeptikaltechie/Muse-Glimmer-1.5-30B-INT4-Two-Pass-Loop-Adapter \
+  --revision v2026.12.1 --include 'adapter/*' --local-dir ./glimmer-t2
+export T2="$PWD/glimmer-t2/adapter"
+(cd "$T2" && sha256sum --strict --check SHA256SUMS)
 ```
 
 Set `ROCM_PATH` to your installation root. Set `MODELS` to the directory that holds `INT4` and optionally `INT4-assistant`. The first four checks work without model weights.

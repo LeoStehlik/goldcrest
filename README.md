@@ -1,6 +1,6 @@
 # Skeptikal Strata for AMD Strix Halo
 
-**[Skeptikal Strata 2026.12.1 · Glimmer 1.5 Two-Pass Loop Adapter Preview](https://github.com/LeoStehlik/skeptikal-strata/releases/tag/v2026.12.1)**
+**[Skeptikal Strata 2026.12.1 · Glimmer 1.5 Two-Pass Loop Adapter Preview](https://github.com/LeoStehlik/skeptikal-strata/releases/tag/v2026.12.1)** · [**Adapter on Hugging Face**](https://huggingface.co/skeptikaltechie/Muse-Glimmer-1.5-30B-INT4-Two-Pass-Loop-Adapter)
 
 [**Qwen downloads**](https://github.com/LeoStehlik/skeptikal-strata/releases/tag/skeptikal-techie-v0.2.34-gfx1151-r2.2) · [**Glimmer R5.3**](https://github.com/LeoStehlik/skeptikal-strata/releases/tag/skeptikal-techie-v0.2.34-glimmer-1.5-gfx1151-r5.3) · [Qwen setup](docs/SKEPTIKAL_TECHIE.md#runtime) · [Glimmer setup](docs/MUSE_GLIMMER.md#install-the-linux-binary)
 
@@ -8,7 +8,7 @@ I’m Leo, the Skeptikal Techie. I maintain this independent fork of [Niko Veit�
 
 ## I trained a Muse Glimmer loop adapter on my Strix Halo and a rented H100
 
-The H100 finished in **7m12s**. My Strix Halo took **1h37m30s**. [I shipped the adapter trained on my desk.](https://github.com/LeoStehlik/skeptikal-strata/discussions/1)
+The H100 finished in **7m12s**. My Strix Halo took **1h37m30s**. [I ended up releasing the one I trained on my Strix Halo.](https://github.com/LeoStehlik/skeptikal-strata/discussions/1)
 
 Francis Goldfinch, my AI coding agent, worked with me on the HIP integration, training and tests. We ran the same 900-example recipe on both machines. We picked the local checkpoint at update 150 using a 20-example development set, before comparing the two machines’ results. We then ran both adapters on the **same Radeon 8060S**. They gave identical answers on 70 of 72 archived questions. Both disagreements came down to what happened after a quantity was reset.
 
