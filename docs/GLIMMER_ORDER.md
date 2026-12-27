@@ -6,7 +6,7 @@ A warehouse ledger said to add 62, set the count to 47 and then add 39. Glimmer 
 
 The two Linux workers in **v2026.12.2** now use the same order of operations for large and small text reads, generation and draft verification. Start either worker normally. `whole` is the text default. `--attention-order auto` restores the earlier behaviour. Single pass is still the default model. To run two passes, use the same adapter as v2026.12.1. You can keep your existing Meta INT4 weights and assistant.
 
-[Four OpenCode tasks on the two-pass worker](https://github.com/LeoStehlik/local-llm-coding-bakeoff/blob/main/docs/glimmer-2026122.md) cover SQLite bulk writes, schema changes, a blind WrenLore review and a member picker. Each run uses the same reasoning effort as its earlier counterpart.
+The [coding benchmark](https://github.com/LeoStehlik/local-llm-coding-bakeoff) covers SQLite bulk writes, schema changes, a blind WrenLore review and a member picker. We ran each task on the two-pass worker at the same reasoning effort as its earlier counterpart. The release checks below measure numerical consistency.
 
 ## What changes
 

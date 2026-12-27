@@ -8,7 +8,7 @@
 
 **Follow-up.** The [second candidate](MEDIUM.md) kept the same answers on the regression inputs and reduced a 100K follow-up from 200 ms to 145 ms for the 17 fresh tokens. The measurements below are from the first candidate.
 
-**v2026.12.2 release.** After the two experiments we made `whole` the default for staged Glimmer text in both workers. The hashes in this study identify the experimental builds. For the public workers see the [release checks](../../GLIMMER_ORDER.md#install) and the [four coding tasks](https://github.com/LeoStehlik/local-llm-coding-bakeoff/blob/main/docs/glimmer-2026122.md). Use `--attention-order auto` to restore the previous order.
+**v2026.12.2 release.** After the two experiments we made `whole` the default for staged Glimmer text in both workers. The hashes in this study identify the experimental builds. For the public workers see the [release checks](../../GLIMMER_ORDER.md#install). Use `--attention-order auto` to restore the previous order.
 
 ## How to get 62 from a ledger worth 86
 

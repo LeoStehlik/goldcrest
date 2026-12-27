@@ -53,7 +53,7 @@ On **144 fresh synthetic questions** with fixed tool results, stock got **131** 
 
 **[The same prompt, two different answers](docs/GLIMMER_ORDER.md).** Our single-pass worker returned 86 on a fresh read and 62 when it had only 16 tokens left to read. In 2026.12.2 the two workers use the same attention order for both paths by default. [Why the order matters](docs/bench-results/2026-12-27-glimmer-ordered-attention/README.md) · [The cost at 100K](docs/bench-results/2026-12-27-glimmer-ordered-attention/MEDIUM.md).
 
-[What changed on four real coding tasks?](https://github.com/LeoStehlik/local-llm-coding-bakeoff/blob/main/docs/glimmer-2026122.md) We replayed two SQLite tickets, a blind WrenLore review and a member picker change on the two-pass worker with the same xhigh setting.
+We also ran two SQLite tickets, a blind WrenLore review and a member picker change on the two-pass worker at xhigh. The [coding benchmark](https://github.com/LeoStehlik/local-llm-coding-bakeoff) grades those tasks separately from the attention checks.
 
 ## Linux downloads
 
