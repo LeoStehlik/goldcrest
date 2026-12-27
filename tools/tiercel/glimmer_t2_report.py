@@ -165,16 +165,28 @@ def systems(data):
     return summary
 
 
-def worker_args(weights, adapter, draft=True, *, order='auto'):
+def expected_order(order):
+    return order or check.text_default(ROOT)
+
+
+def verify_order(info, order):
+    fields = [v for v in info.split() if v.startswith('attention_order=')]
+    expected = expected_order(order)
+    legacy = not fields and expected == 'auto' and check.runtime_version(ROOT) == check.VERSION
+    require(fields == ['attention_order=' + expected] or legacy, 'wrong attention order')
+    return expected
+
+
+def worker_args(weights, adapter, draft=True, *, order=None):
     """Verify local archives before launching either research worker."""
     ordered, expected = check.verify_runtime(ROOT)
-    require(order == 'auto' or (order == 'whole' and ordered), 'unsupported attention order')
+    require(order in (None, 'auto') or (order == 'whole' and ordered), 'unsupported attention order')
     weight = check.check_adapter(adapter, expected) if adapter else None
     exe = ROOT / 'bin' / (check.LOOP if weight else check.STOCK)
     command = [str(exe), '--serve', '--model', str(weights / 'INT4'), '--ctx', '131072',
                '--chunk', '2048', '--conversation-cache-mib', '4096',
                '--conversation-cache-slots', '4', '--min-free-mib', '32768']
-    if order != 'auto':
+    if ordered and order is not None:
         command.extend(['--attention-order', order])
     if weight:
         command.extend(['--loop-adapter', str(weight)])
@@ -213,7 +225,7 @@ def replay(args, data):
     if not args.out:
         return
     weights = args.weights.resolve()
-    command, side = worker_args(weights, args.adapter)
+    command, side = worker_args(weights, args.adapter, order=args.attention_order)
     require(not side or side == SIDE, 'this run used the local update 150 adapter')
     tokenizer = g.tokenizer(weights / 'INT4')
     info, different, correct = {'runs': []}, [], 0
@@ -223,6 +235,7 @@ def replay(args, data):
     reasoning = args.mode == 'xhigh'
     with args.out.open('x') as out, Worker(command, info) as worker:
         require(('passes=2 ' in info['info']) == bool(args.adapter), 'wrong worker mode')
+        selected = verify_order(info['info'], args.attention_order)
         if args.adapter:
             require(SIDE in info['info'], 'wrong sidecar')
         for q in jobs:
@@ -240,7 +253,7 @@ def replay(args, data):
             if not same:
                 different.append(name)
             item = dict(rec, name=name, seed=args.seed, arm=arm, mode=args.mode,
-                        expected=q['expected'], answer=response, right=ok, matches=same)
+                        expected=q['expected'], answer=response, right=ok, matches=same, attention_order=selected)
             item.update(direct_stop(rec['finish'], 4096 if reasoning else 48, rec['tokens']))
             print(json.dumps(item, sort_keys=True), file=out, flush=True)
     print(f'{correct}/{len(jobs)} correct. {len(different)} changed output hashes or terminations.')
@@ -254,12 +267,16 @@ def main():
     parser.add_argument('--mode', choices=('immediate', 'xhigh'), default='immediate')
     parser.add_argument('--adapter', type=Path, help='unpacked directory for the T2 comparison')
     parser.add_argument('--case', help='optionally run just one question, e.g. invoice-06')
+    parser.add_argument('--attention-order', choices=('auto', 'whole'),
+                        help='override the worker default for live runs against the original ledger')
     parser.add_argument('--out', type=Path, help='start a worker and write results to a new file')
     args = parser.parse_args()
     if args.mode == 'immediate':
         args.mode = 'direct'  # The R5.2 fixture name.
     if (args.out or args.adapter or args.case) and not args.weights:
         parser.error('specify --weights when checking or running models')
+    if args.attention_order and not args.out:
+        parser.error('--attention-order needs --out')
     if args.case and not args.out:
         parser.error('--case needs --out')
     data = read(DATA)
@@ -267,6 +284,7 @@ def main():
         args.weights = args.weights.resolve()
         replay(args, data)
     else:
+        print("Archived v2026.12.1 measurements. No worker invoked.")
         report(data)
         measurements = systems(json.loads(DATA.with_name('systems.json').read_text()))
         for arm, (n, plain, draft) in measurements.items():

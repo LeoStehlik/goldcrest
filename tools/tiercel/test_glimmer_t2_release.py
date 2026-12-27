@@ -36,10 +36,10 @@ class ReleaseTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "source revisions differ"):
                 check.check_adapter(root, "b" * 40)
 
-    def test_both_attention_candidates_reuse_the_original_adapter(self):
+    def test_ordered_builds_reuse_the_original_adapter(self):
         with TemporaryDirectory() as tmp:
             root = Path(tmp)
-            for version in (check.FIRST_ORDER_VERSION, check.ORDER_VERSION):
+            for version in (check.FIRST_ORDER_VERSION, check.ORDER_VERSION, check.TEXT_VERSION):
                 with self.subTest(version=version), patch.object(
                     check, "check_workers", return_value="b" * 40
                 ) as workers:
@@ -48,8 +48,34 @@ class ReleaseTests(unittest.TestCase):
                     workers.assert_called_once_with(root, ordered=True)
         for worker in (check.STOCK, check.LOOP):
             self.assertEqual(len({check.DIGESTS[worker], check.FIRST_ORDER_DIGESTS[worker],
-                                  check.ORDER_DIGESTS[worker]}), 3)
-        self.assertEqual(set(check.ORDER_BUILDS), {check.FIRST_ORDER_VERSION, check.ORDER_VERSION})
+                                  check.ORDER_DIGESTS[worker], check.TEXT_DIGESTS[worker]}), 4)
+        self.assertEqual(set(check.ORDER_BUILDS),
+                         {check.FIRST_ORDER_VERSION, check.ORDER_VERSION, check.TEXT_VERSION})
+
+    def test_effective_order_matches_release_and_named_rollback(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            with patch.object(report, "ROOT", root), patch.object(check, "check_workers", return_value="9" * 40):
+                for version in (check.VERSION, *check.ORDER_BUILDS):
+                    (root / "BUILD.json").write_text(json.dumps({"version": version}))
+                    expected = "whole" if version == check.TEXT_VERSION else "auto"
+                    other = "auto" if expected == "whole" else "whole"
+                    cmd, _ = report.worker_args(Path("weights"), None)
+                    self.assertNotIn("--attention-order", cmd)
+                    self.assertEqual(report.verify_order("attention_order=" + expected, None), expected)
+                    with self.assertRaisesRegex(ValueError, "wrong attention order"):
+                        report.verify_order("attention_order=" + other, None)
+                    legacy, _ = report.worker_args(Path("weights"), None, order="auto")
+                    if version == check.VERSION:
+                        self.assertNotIn("--attention-order", legacy)
+                        self.assertEqual(report.verify_order("layers=52", "auto"), "auto")
+                    else:
+                        self.assertEqual(legacy[legacy.index("--attention-order") + 1], "auto")
+                        self.assertEqual(report.verify_order("attention_order=auto", "auto"), "auto")
+                    if version == check.TEXT_VERSION:
+                        for requested in (None, "auto", "whole"):
+                            with self.assertRaisesRegex(ValueError, "wrong attention order"):
+                                report.verify_order("passes=2", requested)
 
     def test_candidate_uses_the_published_adapter_with_both_orders(self):
         with TemporaryDirectory() as tmp:
@@ -65,9 +91,7 @@ class ReleaseTests(unittest.TestCase):
                     workers.assert_called_with(root, ordered=True)
                     load.assert_called_with(adapter, check.ADAPTER_SOURCE)
                     self.assertEqual(digest, check.ADAPTER)
-                    self.assertEqual("--attention-order" in cmd, order == "whole")
-                    if order == "whole":
-                        self.assertEqual(cmd[cmd.index("--attention-order") + 1], "whole")
+                    self.assertEqual(cmd[cmd.index("--attention-order") + 1], order)
                 with self.assertRaisesRegex(ValueError, "unsupported attention order"):
                     report.worker_args(Path("weights"), None, order="typo")
                 (root / "BUILD.json").write_text(json.dumps({"version": check.VERSION}))

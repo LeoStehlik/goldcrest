@@ -120,8 +120,8 @@ class WeightTests(unittest.TestCase):
             with contextlib.redirect_stdout(out):
                 self.assertEqual(glimmer.main(params + extra), 0)
             args = json.loads(out.getvalue())["args"]
-            if "whole" in extra:
-                self.assertEqual(args[args.index("--attention-order") + 1], "whole")
+            if extra:
+                self.assertEqual(args[args.index("--attention-order") + 1], extra[-1])
             else:
                 self.assertNotIn("--attention-order", args)  # older executables
         for bad in (["typo"], ["whole", "--vision"], ["whole", "--prompt-lookup"]):

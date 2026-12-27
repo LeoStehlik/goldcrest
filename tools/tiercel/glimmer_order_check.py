@@ -134,16 +134,20 @@ def main():
     parser.add_argument(
         "--report", type=Path, required=True, help="new file for content-free evidence"
     )
-    parser.add_argument(
-        "--default-control",
-        action="store_true",
-        help="omit the order switch to test original behavior, exit nonzero on any drift",
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument(
+        "--default-control", action="store_true",
+        help="check the original v2026.12.1 worker with no attention switch",
+    )
+    group.add_argument(
+        "--attention-order", choices=("auto", "whole"),
+        help="force a compatible worker to use this order. The default tests the released text policy.",
     )
     args = parser.parse_args()
     command = [
         str(args.exe.resolve()),
         "--serve",
-        *([] if args.default_control else ["--attention-order", "whole"]),
+        *(["--attention-order", args.attention_order] if args.attention_order else []),
         "--model",
         str(args.weights / "INT4"),
         "--dflash-model",
@@ -163,12 +167,15 @@ def main():
         check(sha(args.loop_adapter) == ADAPTER, "unexpected loop adapter")
         command += ["--loop-adapter", str(args.loop_adapter)]
     report = {"passed": False, "binary_sha256": sha(args.exe), "fixture_sha256": SOURCE, "runs": []}
+    report["requested_order"] = args.attention_order
     with args.report.open("x", encoding="utf-8") as dst:
         try:
             with Worker(command, report) as worker:
                 info = report["info"].split()
+                order = [v for v in info if v.startswith("attention_order=")]
+                expected = "attention_order=" + (args.attention_order or "whole")
                 check(
-                    ("attention_order=whole" in info) == (not args.default_control)
+                    (order in ([], ["attention_order=auto"]) if args.default_control else order == [expected])
                     and "drafter=dflash2" in info,
                     "unexpected attention order or missing DFlash-2",
                 )

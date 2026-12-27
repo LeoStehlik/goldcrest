@@ -9,7 +9,7 @@ from pathlib import Path
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from glimmer_t2_report import require, worker_args
+from glimmer_t2_report import require, verify_order, worker_args
 
 
 def request(line):
@@ -93,10 +93,7 @@ def run(args):
                     handle = context.enter_context(Worker(command, report))
                     require(('passes=2 ' in report['info']) == bool(side), 'worker mode mismatch')
                     require(not side or side in report['info'], 'wrong adapter')
-                    selected = ['attention_order=' + args.attention_order]
-                    actual = [v for v in report['info'].split() if v.startswith('attention_order=')]
-                    require(actual == selected or (not actual and args.attention_order == 'auto'),
-                            'wrong attention order')
+                    selected = verify_order(report['info'], args.attention_order)
                 output, hit = handle.run(str(i), ids, limit, profile)
             timing = report['runs'].pop()
             require(hit == 0 and timing['fresh'] == len(ids), 'unexpected prompt reuse')
@@ -105,7 +102,7 @@ def run(args):
                           draft=not args.no_draft, answer=text, status=status,
                           finish=timing['finish'], prompt_tokens=len(ids), output_tokens=len(output),
                           worker_s=timing['wall_s'], termination=timing['termination'])
-            result['attention_order'] = args.attention_order
+            result['attention_order'] = selected
             print(json.dumps(result, ensure_ascii=False, allow_nan=False), flush=True)
 
 
@@ -115,8 +112,8 @@ def main():
     parser.add_argument('--adapter', type=Path, help='unpacked sidecar directory to enable the second pass')
     parser.add_argument('--mode', choices=('xhigh', 'immediate'), default='xhigh')
     parser.add_argument('--max-tokens', type=int, help='defaults to 48 for immediate or 4096 for xhigh')
-    parser.add_argument('--attention-order', choices=('auto', 'whole'), default='auto',
-                        help='whole requires a compatible candidate runtime')
+    parser.add_argument('--attention-order', choices=('auto', 'whole'),
+                        help='override the worker default (whole on v2026.12.2, auto on v2026.12.1)')
     parser.add_argument('--no-draft', action='store_true', help='use the target only')
     run(parser.parse_args())
 

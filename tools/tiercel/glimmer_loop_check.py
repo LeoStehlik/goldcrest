@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check an unpacked Glimmer T2 preview and optional adapter without starting a service."""
+"""Check an unpacked Glimmer runtime and optional adapter without starting a service."""
 from __future__ import annotations
 
 import argparse
@@ -25,10 +25,8 @@ DIGESTS = {
     LOOP: "8e56e600fb9538fca57d3cab511cad6174bb6e9418b0931d560684ddcb65235b",
 }
 
-# This candidate deliberately reuses the already published training export.
-# Keep the original verifier pins intact for the archived experiments.
-# The first study is immutable. Identify both worker families even when the
-# new candidate has identical answers on the regression inputs.
+# The ordered releases use the published v2026.12.1 training export.
+# Keep separate pins for the two research builds and the default change.
 FIRST_ORDER_VERSION = "2026.12.2-rc.1"
 FIRST_ORDER_DIGESTS = {
     STOCK: "534bd11bb405294a6536ab239982de8912ea793ed4c15b18eb1cd89164c5a0c9",
@@ -43,7 +41,16 @@ ORDER_DIGESTS = {
     STOCK: "ab1a7cc8a7588505d5d8693457eb7008febc1b59d550403ba19570c80379ceb2",
     LOOP: "1921458e1077fc8af36312627368fbd1b3f8d1e9cc4101d95bac3371ab112be9",
 }
+TEXT_VERSION = "2026.12.2"
+TEXT_SOURCE = "30bcb1d03310cff3151d19b7cb60ebf57fbc48fe"
+TEXT_TREE = "c587576b4635be7a7523f435374cab7ce0e1c356"
+TEXT_DIGESTS = {
+    STOCK: "7587aaf52808f609d1b5f7071852d7974e5fc1719d17ca875f7f7e236b5297ac",
+    LOOP: "708bf05c367f853c2fd0ea18d0160478730959157e76843e1afed35922ecfed5",
+}
+TEXT_PROFILE = {"default": "whole", "vision": "auto", "prompt_lookup": "auto", "rollback": "auto"}
 ORDER_BUILDS = {
+    TEXT_VERSION: (TEXT_SOURCE, TEXT_TREE, TEXT_DIGESTS),
     FIRST_ORDER_VERSION: ("27fc6ffe2666bcdbf0fe947b776d185b86ff8d6d",
                           "e5e333746f58b391aec5dac8a584f1e675ca2315",
                           FIRST_ORDER_DIGESTS),
@@ -86,7 +93,7 @@ def verify_files(root):
 
 def check_release(info, key, *, version=VERSION):
     require(info.get("version") == version and info.get("tag") == "v" + version
-            and info.get("upstream_base") == UPSTREAM, "different preview release")
+            and info.get("upstream_base") == UPSTREAM, "different Glimmer release")
     revision = info.get(key)
     require(isinstance(revision, str) and len(revision) == 40
             and all(c in "0123456789abcdef" for c in revision), "invalid source revision")
@@ -113,7 +120,7 @@ def check_workers(root, *, ordered=False):
         require({Path("tools/tiercel/glimmer_order_check.py"), ORDER_DATA / "fixtures.json",
                  Path("docs/GLIMMER_ORDER.md"), ORDER_DATA / "README.md",
                  ORDER_DATA / "SHA256SUMS", ORDER_DATA / "audit.py"} <= files, "incomplete attention order checks")
-        if version == ORDER_VERSION:
+        if version in (ORDER_VERSION, TEXT_VERSION):
             require({ORDER_DATA / "MEDIUM.md", ORDER_DATA / "medium.py",
                      ORDER_DATA / "records/medium-build.json",
                      ORDER_DATA / "records/medium-sweep.tsv",
@@ -125,7 +132,8 @@ def check_workers(root, *, ordered=False):
         require({ORDER_DATA / name for name in evidence} <= files, "unlisted attention evidence")
         require(info.get("engine_source") == engine_source and info.get("glimmer_tree") == tree,
                 "wrong Glimmer source")
-        require(info.get("attention_order") == {"default": "auto", "experiment": "whole"}
+        profile = TEXT_PROFILE if version == TEXT_VERSION else {"default": "auto", "experiment": "whole"}
+        require(info.get("attention_order") == profile
                 and info.get("adapter_source") == ADAPTER_SOURCE, "wrong attention order profile")
     require(info["base_revision"] == BASE and info["model_source"] == GUFO, "different base revision")
     require(info["default_precision"] == "native" and info["default_passes"] == 1
@@ -183,7 +191,17 @@ def check_adapter(folder, revision):
     return path
 
 
-def check_plan(root, model, adapter, *, order=None):
+def runtime_version(root):
+    identity = root / "BUILD.json"
+    return json.loads(identity.read_bytes()).get("version") if identity.is_file() else None
+
+
+def text_default(root):
+    """Expected order for plain text with no override, including archived workers."""
+    return "whole" if runtime_version(root) == TEXT_VERSION else "auto"
+
+
+def check_plan(root, model, adapter, *, order=None, expect=None):
     # The offline plan and inspect commands never load the GPU or open a socket.
     for sidecar in ((None, adapter) if adapter is not None else (None,)):
         loop = sidecar is not None
@@ -199,8 +217,12 @@ def check_plan(root, model, adapter, *, order=None):
                 and plan["model_name"] == TARGET + ("-loop2" if loop else "")
                 and ("--loop-adapter" in plan["args"]) == loop, "wrong launcher plan")
         text = subprocess.check_output([exe, "--inspect", *plan["args"]], text=True)
-        if order:
-            require("attention_order=" + order in text.split(), "wrong attention order")
+        if expect or order:
+            require("attention_order=" + (expect or order) in text.split(), "wrong attention order")
+        if not loop and expect == "whole":
+            for extra in ("--vision", "--prompt-lookup"):
+                legacy = subprocess.check_output([exe, "--inspect", *plan["args"], extra], text=True)
+                require("attention_order=auto" in legacy.split(), "wrong order for " + extra)
         if loop:
             require("passes=2 visits=68" in text and sha(sidecar) in text, "unexpected loop geometry")
         else:
@@ -212,8 +234,7 @@ def check_plan(root, model, adapter, *, order=None):
 
 def verify_runtime(root):
     """Select pinned workers, then verify which export the client must load."""
-    identity = root / "BUILD.json"
-    version = json.loads(identity.read_bytes()).get("version") if identity.is_file() else None
+    version = runtime_version(root)
     ordered = isinstance(version, str) and version in ORDER_BUILDS
     revision = check_workers(root, ordered=ordered)
     return ordered, ADAPTER_SOURCE if ordered else revision
@@ -227,13 +248,14 @@ def main():
     ordered, expected = verify_runtime(ROOT)
     path = check_adapter(args.adapter.resolve(), expected) if args.adapter else None
     if args.model:
-        check_plan(ROOT, args.model.resolve(), path, order="auto" if ordered else None)
+        check_plan(ROOT, args.model.resolve(), path, expect=text_default(ROOT) if ordered else None)
         if ordered:
-            check_plan(ROOT, args.model.resolve(), path, order="whole")
+            for order in ("auto", "whole"):
+                check_plan(ROOT, args.model.resolve(), path, order=order)
 
 
 if __name__ == "__main__":
     try:
         main()
     except (OSError, ValueError, KeyError, TypeError, struct.error, subprocess.CalledProcessError) as err:
-        raise SystemExit(f"Preview verification failed. {err}") from err
+        raise SystemExit(f"Glimmer verification failed. {err}") from err

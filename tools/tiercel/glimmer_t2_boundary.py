@@ -13,7 +13,7 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'tools' / 'tiercel'))
-from glimmer_t2_report import require, worker_args
+from glimmer_t2_report import require, verify_order, worker_args
 from glimmer_termination import direct
 
 DOCS = ROOT / 'docs/glimmer-t2'
@@ -111,7 +111,7 @@ def replay(args, cases, index):
     from glimmer_check import Worker, g
     from glimmer_a4_check import visible
     weights = args.weights.resolve()
-    command, _ = worker_args(weights, None)
+    command, _ = worker_args(weights, None, order=args.attention_order)
     command[command.index('--chunk') + 1] = str(args.chunk)
     tokeniser = g.tokenizer(weights / 'INT4')
     info, changed = {'runs': []}, []
@@ -119,6 +119,7 @@ def replay(args, cases, index):
                 and (args.case is None or k[0] == args.case)]
     require(bool(selected), 'no recorded combination with those settings')
     with args.out.open('x') as out, Worker(command, info) as worker:
+        order = verify_order(info['info'], args.attention_order)
         for key in selected:
             worker.send('CLEAR')
             require(worker.line() == 'CLEARED', 'cache clear')
@@ -135,7 +136,7 @@ def replay(args, cases, index):
             if not matches:
                 changed.append(name)
             item = dict(r, longest_run=peak, first_256=first, answered=ok, matches=matches,
-                        chunk=args.chunk, draft=key[2])
+                        chunk=args.chunk, draft=key[2], attention_order=order)
             item.update(direct(r['finish'], 2048, len(tokens)))
             print(json.dumps(item, sort_keys=True), file=out, flush=True)
     require(not changed, 'changed results in ' + ', '.join(changed))
@@ -145,11 +146,15 @@ def replay(args, cases, index):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--weights', type=Path, help='root of INT4 and INT4-assistant')
+    parser.add_argument('--attention-order', choices=('auto', 'whole'),
+                        help='override the worker default for live runs against the original boundary cases')
     parser.add_argument('--out', type=Path, help='start a stock worker and write to a new file')
     parser.add_argument('--chunk', type=int, default=2048, choices=(1024, 1536, 2048))
     parser.add_argument('--case', help='choose one prompt, e.g. boundary-2048')
     parser.add_argument('--target-only', action='store_true', help='turn drafting off for the generation')
     args = parser.parse_args()
+    if args.attention_order and not args.out:
+        parser.error('--attention-order needs --out')
     if bool(args.out) != bool(args.weights) or (not args.out and (args.case or args.target_only or args.chunk != 2048)):
         parser.error('use --weights and --out together to replay')
     cases, index = load(DOCS / 'boundary.json')

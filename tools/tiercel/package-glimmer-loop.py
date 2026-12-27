@@ -72,8 +72,8 @@ def bundle(folder, dest):
 
 
 def runtime(args, revision, dest):
-    version = check.ORDER_VERSION if args.ordered else check.VERSION
-    digests = check.ORDER_DIGESTS if args.ordered else check.DIGESTS
+    version = check.TEXT_VERSION if args.ordered else check.VERSION
+    digests = check.TEXT_DIGESTS if args.ordered else check.DIGESTS
     for directory, on, worker in [(args.native, False, check.STOCK), (args.loop, True, check.LOOP)]:
         cache = (directory / "CMakeCache.txt").read_text().splitlines()
         for option in (*FLAGS, "LOOP_EXPERIMENT", "LONG_SEGMENTS"):
@@ -97,15 +97,15 @@ def runtime(args, revision, dest):
     identity = dict(version=version, tag="v" + version, upstream_base=check.UPSTREAM,
                     source=revision, base_revision=check.BASE, model_source=check.GUFO,
                     binaries=digests, gpu="gfx1151", backend="hip", arch="muse_glimmer",
-                    status="experimental", prefill="gfx1151-r5-native", default_precision="native",
+                    status="preview" if args.ordered else "experimental", prefill="gfx1151-r5-native", default_precision="native",
                     default_passes=1, default_adapter=None, pass_two=[18, 34],
                     dflash_taps=[1, 13, 41, 53, 65], kv_dtype="int4_global_f16_window")
     if args.ordered:
         tree = subprocess.check_output(
             ["git", "rev-parse", revision + ":engine/src/muse_glimmer"], cwd=ROOT, text=True).strip()
-        check.require(tree == check.ORDER_TREE, "worker sources differ from the measured build")
-        identity.update(attention_order={"default": "auto", "experiment": "whole"},
-                        adapter_source=check.ADAPTER_SOURCE, engine_source=check.ORDER_SOURCE,
+        check.require(tree == check.TEXT_TREE, "worker sources differ from the measured build")
+        identity.update(attention_order=check.TEXT_PROFILE,
+                        adapter_source=check.ADAPTER_SOURCE, engine_source=check.TEXT_SOURCE,
                         glimmer_tree=tree)
     (dest / "BUILD.json").write_text(json.dumps(identity, indent=2) + "\n")
     manifest(dest)
@@ -159,14 +159,14 @@ def main():
     parser.add_argument("--receipt", type=Path, help="verified selection record for the adapter")
     parser.add_argument("--basalt-license", type=Path)
     parser.add_argument("--ordered", type=Path, metavar="OLD_ADAPTER",
-                        help="package the attention-order candidate and verify the existing v2026.12.1 adapter")
+                        help="package the text release and verify the existing v2026.12.1 adapter")
     args = parser.parse_args()
     version = check.VERSION
     if args.ordered:
         if args.adapter or args.receipt or args.basalt_license:
             parser.error("--ordered uses the published sidecar without repackaging it")
         check.check_adapter(args.ordered.resolve(), check.ADAPTER_SOURCE)
-        version = check.ORDER_VERSION
+        version = check.TEXT_VERSION
         PATHS.extend(["tools/tiercel/glimmer_order_check.py", "docs/GLIMMER_ORDER.md",
                       check.ORDER_DATA.as_posix()])
     if args.adapter and not (args.receipt and args.basalt_license):
