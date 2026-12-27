@@ -1,6 +1,6 @@
 # Reproduce the attention-order checks
 
-**Quickest check.** In this repository or the unpacked candidate runtime, run the following from the root with Python 3.12. This reads the archived results without a GPU, network, model or API key.
+**Quickest check.** In this repository or the unpacked runtime, run the following from the root with Python 3.12. This reads the archived results without a GPU, network, model or API key.
 
 ```bash
 study=docs/bench-results/2026-12-27-glimmer-ordered-attention
@@ -84,10 +84,10 @@ The long case is optional because it reads more than 100,000 tokens twice. It le
 
 ## Check the user-facing result
 
-Use the unpacked candidate and a new path. This starts one server at a time on an unused loopback port, using a temporary local key. It sends a generated catalogue request, supplies one of two tool responses, then compares it to a fresh request. The script checks visible answers and counts. Keep its temporary server logs private.
+Use the unpacked v2026.12.2 release and a new path. For RC.1 or RC.2 remove `--worker-default` so the launcher explicitly requests `whole`. This starts one server at a time on an unused loopback port, using a temporary local key. It sends a generated catalogue request, supplies one of two tool responses, then compares it to a fresh request. The script checks visible answers and counts. Keep its temporary server logs private.
 
 ```bash
-python3 -B "$study/diagnostics/tool_result.py" "$CANDIDATE" "$scratch/http"
+python3 -B "$study/diagnostics/tool_result.py" "$CANDIDATE" "$scratch/http" --worker-default
 ```
 
 For the optional longer timing check, use the unmodified executables from the unpacked candidate and the original release. This expects `MODELS` and `ADAPTER` as above. It shares the helper and ID files prepared for the row-by-row checks. To prepare them without compiling the probes first, set `PREPARE_ONLY=1` on the `prepare.sh` invocation.

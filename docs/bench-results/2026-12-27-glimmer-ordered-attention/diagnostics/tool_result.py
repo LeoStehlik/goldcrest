@@ -20,7 +20,7 @@ def sha_file(p):
 
 
 @contextmanager
-def serve(pack, mode, log):
+def serve(pack, mode, log, *, worker_default):
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
         port = probe.getsockname()[1]
@@ -30,8 +30,6 @@ def serve(pack, mode, log):
         str(pack / "tools/tiercel/glimmer.py"),
         "--port",
         str(port),
-        "--attention-order",
-        "whole",
         "--model",
         os.environ["MODELS"] + "/INT4",
         "--draft",
@@ -45,6 +43,8 @@ def serve(pack, mode, log):
         "--effort",
         "xhigh",
     ]
+    if not worker_default:
+        command.extend(["--attention-order", "whole"])
     if mode == "t2":
         command.extend(
             [
@@ -55,13 +55,24 @@ def serve(pack, mode, log):
             ]
         )
     plan = json.loads(subprocess.check_output(command + ["--plan"]))
-    assert plan["args"][plan["args"].index("--attention-order") + 1] == "whole"
+    if worker_default:
+        assert "--attention-order" not in plan["args"]
+    else:
+        assert plan["args"][plan["args"].index("--attention-order") + 1] == "whole"
+    details = subprocess.check_output(
+        [plan["exe"], "--inspect", *plan["args"]], text=True
+    )
+    assert "attention_order=whole" in details.split()
     assert plan["muse_reasoning_effort"] == "xhigh"
     api.MODEL_ID = plan["model_name"]
     key = secrets.token_urlsafe(32)
     client = api.Client(port, key)
     env = {k: v for k, v in os.environ.items() if not k.startswith("STRATA_")}
-    env.update(STRATA_API_KEY=key, NO_PROXY="localhost,127.0.0.1", no_proxy="localhost,127.0.0.1")
+    env.update(
+        STRATA_API_KEY=key,
+        NO_PROXY="localhost,127.0.0.1",
+        no_proxy="localhost,127.0.0.1",
+    )
     with log.open("x") as out:
         p = subprocess.Popen(
             command, stdout=out, stderr=out, env=env, cwd=pack, start_new_session=True
@@ -82,6 +93,7 @@ def serve(pack, mode, log):
                 {
                     "model": plan["model_name"],
                     "order": "whole",
+                    "worker_default": worker_default,
                     "effort": "xhigh",
                     "worker": sha_file(plan["exe"]),
                 },
@@ -123,7 +135,8 @@ def scenario(c, info, output):
             "role": "system",
             "content": "You are the print cataloguer. These are unrelated paper stock notes. Ignore them when retrieving a print.\n"
             + "\n".join(
-                f"Stock {n}: {n % 7 + 1} cartons stored on shelf {n % 5 + 1}." for n in range(95)
+                f"Stock {n}: {n % 7 + 1} cartons stored on shelf {n % 5 + 1}."
+                for n in range(95)
             ),
         }
     ]
@@ -139,11 +152,15 @@ def scenario(c, info, output):
 
     def lookup(label):
         _, calls, row = post(
-            label, first, tool_choice={"type": "function", "function": {"name": "lookup_print"}}
+            label,
+            first,
+            tool_choice={"type": "function", "function": {"name": "lookup_print"}},
         )
         assert row["finish"] == "tool_calls" and len(calls) == 1
         method = calls[0]["function"]
-        assert method["name"] == "lookup_print" and json.loads(method["arguments"]) == {"plate": 17}
+        assert method["name"] == "lookup_print" and json.loads(method["arguments"]) == {
+            "plate": 17
+        }
         return first + [{"role": "assistant", "content": None, "tool_calls": calls}]
 
     def returned(history, label, code, **opts):
@@ -168,13 +185,23 @@ def scenario(c, info, output):
     assert hot["cached_tokens"] == 2076 and hot["prompt_tokens"] == 2109
     edit = returned(initial, "corrected", "ROCK-8517")
     fresh = returned(
-        initial, "fresh-result", "DART-4617", cache_prompt=False, strata_checkpoint=False
+        initial,
+        "fresh-result",
+        "DART-4617",
+        cache_prompt=False,
+        strata_checkpoint=False,
     )
     fresh_edit = returned(
-        initial, "fresh-correction", "ROCK-8517", cache_prompt=False, strata_checkpoint=False
+        initial,
+        "fresh-correction",
+        "ROCK-8517",
+        cache_prompt=False,
+        strata_checkpoint=False,
     )
     assert fresh["cached_tokens"] == fresh_edit["cached_tokens"] == 0
-    assert edit["cached_tokens"] == 0, "edit no longer takes the measured full-read path"
+    assert edit["cached_tokens"] == 0, (
+        "edit no longer takes the measured full-read path"
+    )
     match(hot, fresh)
     match(edit, fresh_edit)
     again = lookup("lookup-again")
@@ -192,6 +219,11 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("runtime", type=Path, help="unpacked candidate archive")
     parser.add_argument("out", type=Path, help="fresh private output directory")
+    parser.add_argument(
+        "--worker-default",
+        action="store_true",
+        help="require whole order without a launcher override",
+    )
     args = parser.parse_args()
     pack = args.runtime.resolve()
     for name in ("MODELS", "ADAPTER"):
@@ -202,5 +234,7 @@ if __name__ == "__main__":
 
     for m in ["stock", "t2"]:
         prefix = args.out / m
-        with serve(pack, m, prefix.with_suffix(".log")) as (c, info):
+        with serve(
+            pack, m, prefix.with_suffix(".log"), worker_default=args.worker_default
+        ) as (c, info):
             scenario(c, info, prefix.with_suffix(".json"))
