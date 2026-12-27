@@ -2,7 +2,7 @@
 
 [Operator guide](../../GLIMMER_ORDER.md) · [Original experiment](README.md) · [Verify the measurements](medium.py)
 
-**Skeptikal Strata 2026.12.2-rc.2 · 27 December 2026** · Linux gfx1151. Private release candidate. Both workers still start with `auto`. This study uses `--attention-order whole` and the unchanged two-pass adapter from v2026.12.1.
+**Skeptikal Strata 2026.12.2-rc.2 · 27 December 2026** · Linux gfx1151. Both RC.2 workers started with `auto`. The [v2026.12.2 release](../../GLIMMER_ORDER.md) defaults to `whole` on staged text. This study uses `--attention-order whole` and the unchanged two-pass adapter from v2026.12.1.
 
 ## Where the extra time went
 

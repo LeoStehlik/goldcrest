@@ -6,6 +6,8 @@ A warehouse ledger said to add 62, set the count to 47 and then add 39. Glimmer 
 
 The two Linux workers in **v2026.12.2** now use the same order of operations for large and small text reads, generation and draft verification. Start either worker normally. `whole` is the text default. `--attention-order auto` restores the earlier behaviour. Single pass is still the default model. To run two passes, use the same adapter as v2026.12.1. You can keep your existing Meta INT4 weights and assistant.
 
+[Four OpenCode tasks on the two-pass worker](https://github.com/LeoStehlik/local-llm-coding-bakeoff/blob/main/docs/glimmer-2026122.md) cover SQLite bulk writes, schema changes, a blind WrenLore review and a member picker. Each run uses the same reasoning effort as its earlier counterpart.
+
 ## What changes
 
 The target keeps the original large-prefill order of 16-key softmax updates. Small batches split the work across key tiles and output dimensions. They carry the maximum, sum and unnormalized FP32 output forward through bounded strips of tiles. The working space comes from the existing attention scratch buffer. Very short reads and insufficient scratch use the original large-prefill kernel. The output is quantized in a separate step, as it is in the large read.
@@ -30,6 +32,14 @@ curl -fLO "$base/SHA256SUMS"
 curl -fLO "$base/$pkg.tar.gz"
 grep -F "  $pkg.tar.gz" SHA256SUMS | sha256sum --strict --check -
 tar -xzf "$pkg.tar.gz"
+```
+
+To check the published measurements on a CPU, run the following in that same directory. This uses only Python 3.12 and the archive. It checks the SHA-256 digests of the unpacked programs, all 136 prompt and output records including the deliberate `auto` mismatches, and the two seven-call tool replays. It does not run inference or grade answer quality.
+
+```bash
+curl -fLO "$base/glimmer-order-checks.json"
+grep -F "  glimmer-order-checks.json" SHA256SUMS | sha256sum --strict --check -
+python3 -ISB "$pkg/docs/bench-results/2026-12-27-glimmer-ordered-attention/verify_release.py" glimmer-order-checks.json
 ```
 
 For two passes you can use the unpacked v2026.12.1 adapter by setting `T2` to its absolute path. Alternatively download the same archive here.

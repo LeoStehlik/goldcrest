@@ -4,9 +4,11 @@
 
 **27 December 2026 · Skeptikal Strata 2026.12.2-rc.1** · Linux on AMD Strix Halo gfx1151. Development candidate. The published [2026.12.1 preview](https://github.com/LeoStehlik/skeptikal-strata/releases/tag/v2026.12.1) and its trained adapter are unchanged.
 
-**Glimmer gave two answers to the same question.** A fresh read gave 86. Reusing the first 1,601 tokens gave 62. The new `--attention-order whole` mode gave 86 both times. All 34 paired checks passed across single-pass and two-pass Glimmer. It took 104 ms to process the 17 new tokens after a 512-token generated history. The longer tests show why the new mode remains opt-in.
+**Glimmer gave two answers to the same question.** A fresh read gave 86. Reusing the first 1,601 tokens gave 62. The new `--attention-order whole` mode gave 86 both times. All 34 paired checks passed across single-pass and two-pass Glimmer. It took 104 ms to process the 17 new tokens after a 512-token generated history. The longer tests show why we originally left the mode opt-in.
 
 **Follow-up.** The [second candidate](MEDIUM.md) kept the same answers on the regression inputs and reduced a 100K follow-up from 200 ms to 145 ms for the 17 fresh tokens. The measurements below are from the first candidate.
+
+**v2026.12.2 release.** After the two experiments we made `whole` the default for staged Glimmer text in both workers. The hashes in this study identify the experimental builds. For the public workers see the [release checks](../../GLIMMER_ORDER.md#install) and the [four coding tasks](https://github.com/LeoStehlik/local-llm-coding-bakeoff/blob/main/docs/glimmer-2026122.md). Use `--attention-order auto` to restore the previous order.
 
 ## How to get 62 from a ledger worth 86
 
@@ -145,7 +147,7 @@ With `--short-read 0` and the automatic turn cut removed, both splits returned 8
 
 We replaced just the Flash-Next R2 executable with R2.2, keeping the corrected two-pass adapter, prompt and profile. R2.2 reproduced all five first-score vectors and all five output sequences from R2, split by split. Each build returned the same five IDs across all five reads. The scores still varied with the split on both builds.
 
-## Release decision and reproducibility
+## First candidate and reproducibility
 
 On Linux with a Ryzen AI Max+ 395, Radeon 8060S, 128 GB unified memory and ROCm 7.14.1, the native and two-pass builds each passed all 14 Glimmer CTests. In each build, `muse.attention_order` compared 60,719,104 FP32 values across 295 splits with zero differing values. This includes a depth of 262,144, ring wrap, deliberately poisoned unused inputs and the scratch-space fallback. The end-to-end runs used a maximum context of 131,072. No 262K end-to-end result is claimed.
 
@@ -157,7 +159,7 @@ The clean builds reproduced both measured binaries. The engine is `27fc6ffe2666b
 | Two-pass worker | `34dba660fe8b8037d4fac5b4db5676c0d0bfa908e4428cdb89d0d1ae47a16f2f` |
 | Existing adapter | `1e30a760d3b4937a623d75713c6cdb13f6b8e2b89d411e03d21c69abf12ea411` |
 
-The candidate is for greedy text on gfx1151. Whole order is opt-in. The launcher rejects it with vision or prompt lookup. We made no change to Glimmer’s weights, draft tap, KV layout, or the two-pass adapter. Other hardware, other compilers, concurrent traffic, sampling and the effects on real coding tasks remain unmeasured.
+The first candidate tested greedy text on gfx1151 and required an explicit flag for whole order. The launcher rejects it with vision or prompt lookup. We made no change to Glimmer’s weights, draft tap, KV layout, or the two-pass adapter. Other hardware, other compilers, concurrent traffic, sampling and the effects on real coding tasks remain unmeasured.
 
 ## Next experiment
 
