@@ -78,6 +78,7 @@ git archive "$rev" LICENSE terminal/strata.py terminal/setup.py terminal/require
     ':(exclude,glob)terminal/**/test_*.py' ':(exclude,glob)terminal/**/tests/**' \
     ':(exclude,glob)terminal/serve/fixtures/**' \
     tools/tiercel/glimmer.py tools/tiercel/glimmer_prefill_check.py tools/tiercel/glimmer_check.py tools/tiercel/glimmer_http_check.py \
+    tools/tiercel/glimmer_termination.py \
     tools/tiercel/glimmer_weights.py tools/tiercel/glimmer_weights.json tools/tiercel/glimmer_report.py \
     tools/tiercel/glimmer_a4_report.py tools/tiercel/glimmer_r3_report.py tools/tiercel/glimmer_a4_check.py \
     tools/tiercel/glimmer_trace.py tools/tiercel/glimmer_replay_check.py tools/tiercel/glimmer_r4_report.py tools/tiercel/glimmer_r5_report.py \

@@ -12,6 +12,15 @@ import time
 from urllib import error, request
 
 from glimmer import MODEL_ID
+from glimmer_termination import termination
+
+
+def requested_limit(path, payload):
+    """Mirror an accepted request. Strata treats zero and -1 as no fixed cap."""
+    limit = int(payload.get("max_tokens") or 0)
+    if path == "/v1/chat/completions":
+        limit = int(payload.get("max_completion_tokens") or 0) or limit
+    return limit if limit > 0 else None
 
 
 def prompt_counts(usage):
@@ -91,6 +100,10 @@ class Client:
         row = dict(label=label, wall_s=elapsed, first_content_s=first, finish=final,
                    prompt_tokens=prompt, cached_tokens=cached,
                    generated_tokens=usage.get("completion_tokens", usage.get("output_tokens")))
+        # A server may also report length for its repetition guard. A client
+        # with just an HTTP response cannot tell which mechanism fired.
+        row.update(termination(requested=requested_limit(path, payload),
+                               produced=row["generated_tokens"], api_reason=final))
         self.rows.append(row)
         print(json.dumps(row), flush=True)
         return "".join(text).strip(), calls, row

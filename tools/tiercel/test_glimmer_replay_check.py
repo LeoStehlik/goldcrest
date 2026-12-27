@@ -93,6 +93,10 @@ class ReplayTests(unittest.TestCase):
         self.assertEqual(emitted[1:], ["STOP"])
         row = w.report["runs"][0]
         self.assertEqual((row["lookup_offered"], row["lookup_accepted"]), (3, 1))
+        self.assertEqual(row["finish"], "stop")
+        self.assertEqual(row["termination"]["termination_cause"], "cancelled")
+        self.assertEqual(row["termination"]["worker_count"], 3)
+        self.assertIsNone(row["termination"]["api_finish_reason"])
 
     def test_cache_events_have_one_record_per_turn(self):
         log = "unrelated\nmuse: cache entries=1 bytes=345 evictions=2\n"

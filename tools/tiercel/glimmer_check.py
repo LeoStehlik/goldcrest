@@ -19,6 +19,7 @@ import time
 ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(ROOT / "terminal"), str(ROOT / "terminal/tools")]
 from glimmer import DEFAULT_EXE, mixed_worker
+from glimmer_termination import termination
 from serve import muse_glimmer as g
 from serve.frontend import ChatTemplate
 
@@ -142,6 +143,11 @@ class Worker:
             name, sep, value = field.partition("=")
             if sep and name in ("lookup_offered", "lookup_accepted"):
                 entry[name] = int(value)
+        # A DONE stop confirms cancellation only when this client sent STOP.
+        # Keep the original finish for consumers of earlier benchmark files.
+        entry["termination"] = termination(
+            requested=count, produced=len(tokens), worker_reason=fields[5],
+            worker_limit=count, worker_count=len(tokens), explicit_cancel=cancelled)
         self.report["runs"].append(entry)
         print(label, f"fresh={fresh} cached={reused} tokens={len(tokens)} "
                      f"decode={entry['decode_tps']} tok/s first={ttft}s", flush=True)
