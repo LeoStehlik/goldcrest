@@ -2,7 +2,7 @@
 
 **[Skeptikal Strata 2026.12.1 · Glimmer 1.5 Two-Pass Loop Adapter Preview](https://github.com/LeoStehlik/skeptikal-strata/releases/tag/v2026.12.1)** · [**Adapter on Hugging Face**](https://huggingface.co/skeptikaltechie/Muse-Glimmer-1.5-30B-INT4-Two-Pass-Loop-Adapter)
 
-[**Qwen downloads**](https://github.com/LeoStehlik/skeptikal-strata/releases/tag/skeptikal-techie-v0.2.34-gfx1151-r2.2) · [**Glimmer R5.3**](https://github.com/LeoStehlik/skeptikal-strata/releases/tag/skeptikal-techie-v0.2.34-glimmer-1.5-gfx1151-r5.3) · [Qwen setup](docs/SKEPTIKAL_TECHIE.md#runtime) · [Glimmer setup](docs/MUSE_GLIMMER.md#install-the-linux-binary)
+[**Qwen downloads**](https://github.com/LeoStehlik/skeptikal-strata/releases/tag/skeptikal-techie-v0.2.34-gfx1151-r2.2) · [**Glimmer R5.3**](https://github.com/LeoStehlik/skeptikal-strata/releases/tag/skeptikal-techie-v0.2.34-glimmer-1.5-gfx1151-r5.3) · [Qwen setup](docs/SKEPTIKAL_TECHIE.md#runtime) · [Glimmer setup](docs/MUSE_GLIMMER.md#install-the-linux-binary) · [Local LLM Coding Bake-off](https://github.com/LeoStehlik/local-llm-coding-bakeoff)
 
 I’m Leo, the Skeptikal Techie. I maintain this independent fork of [Niko Veit’s Strata](https://github.com/Niko1221/Strata) for the Radeon 8060S in AMD’s Strix Halo. I build and test it on Tiercel, my Ryzen AI Max+ 395 with 128 GB of unified memory.
 
@@ -36,16 +36,16 @@ seq=5 posted order=DUNE ADD 52
 | Two passes, H100-trained adapter | 14 | 67/72 |
 | Two passes, Strix Halo-trained adapter | 64 | 69/72 |
 
-Both adapters were saved at update 150. Two questions tell us very little about which machine to train on. The larger H100 run with a different curriculum did better on a separate [42-problem test](https://github.com/LeoStehlik/qwen4-vs-qwen3.8-flash-next-coding-bakeoff/blob/6ad9c0839c1e965ad818399b6128b9655d8e8cc0/docs/glimmer-two-pass.md#training-on-the-machine-that-runs-it).
+Both adapters were saved at update 150. Two questions tell us very little about which machine to train on. The larger H100 run with a different curriculum did better on a separate [42-problem test](https://github.com/LeoStehlik/local-llm-coding-bakeoff/blob/6ad9c0839c1e965ad818399b6128b9655d8e8cc0/docs/glimmer-two-pass.md#training-on-the-machine-that-runs-it).
 
-Check `changes-03` in the [stock](https://github.com/LeoStehlik/skeptikal-strata/blob/v2026.12.1/docs/glimmer-t2/ledger.jsonl#L45) and [released adapter](https://github.com/LeoStehlik/skeptikal-strata/blob/v2026.12.1/docs/glimmer-t2/ledger.jsonl#L189) records. The [H100 comparison](https://github.com/LeoStehlik/qwen4-vs-qwen3.8-flash-next-coding-bakeoff/blob/6ad9c0839c1e965ad818399b6128b9655d8e8cc0/results/glimmer-t2/answers-150.csv) has the same prompt hash. Its `A150-native-sha256` matches the stock output.
+Check `changes-03` in the [stock](https://github.com/LeoStehlik/skeptikal-strata/blob/v2026.12.1/docs/glimmer-t2/ledger.jsonl#L45) and [released adapter](https://github.com/LeoStehlik/skeptikal-strata/blob/v2026.12.1/docs/glimmer-t2/ledger.jsonl#L189) records. The [H100 comparison](https://github.com/LeoStehlik/local-llm-coding-bakeoff/blob/6ad9c0839c1e965ad818399b6128b9655d8e8cc0/results/glimmer-t2/answers-150.csv) has the same prompt hash. Its `A150-native-sha256` matches the stock output.
 
 </details>
 </details>
 
 The [122 MiB adapter](docs/GLIMMER_T2.md#how-the-second-pass-works) teaches Glimmer 1.5 30B to revisit layers 18–33. Each visit gets its own KV state. Meta’s packed INT4 weights stay untouched. Two passes are opt-in.
 
-On **144 fresh synthetic questions** with fixed tool results, stock got **131** right and the released adapter got **144**. Both had to answer immediately and wrote 395 tokens in total. The extra pass cost **152 seconds** across those requests (331 s → 483 s). On 42 mixed problems, [both scored 33](https://github.com/LeoStehlik/qwen4-vs-qwen3.8-flash-next-coding-bakeoff/blob/6ad9c0839c1e965ad818399b6128b9655d8e8cc0/docs/glimmer-two-pass.md). Each solved two the other missed.
+On **144 fresh synthetic questions** with fixed tool results, stock got **131** right and the released adapter got **144**. Both had to answer immediately and wrote 395 tokens in total. The extra pass cost **152 seconds** across those requests (331 s → 483 s). On 42 mixed problems, [both scored 33](https://github.com/LeoStehlik/local-llm-coding-bakeoff/blob/6ad9c0839c1e965ad818399b6128b9655d8e8cc0/docs/glimmer-two-pass.md). Each solved two the other missed.
 
 **No GPU?** Run `python3 -ISB tools/tiercel/glimmer_t2_report.py` from the repository root to check the saved measurements with the Python standard library. To [replay LARCH on Strix Halo](docs/GLIMMER_T2.md#replay-a-recorded-answer), use `--seed 12252026 --mode immediate --case changes-03`.
 

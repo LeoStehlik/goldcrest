@@ -54,7 +54,7 @@ The oldest of six requests went fifth. We reproduced that on both servers by hol
 | [Glimmer R5.1 preview](https://github.com/LeoStehlik/skeptikal-strata/releases/tag/skeptikal-techie-v0.2.34-glimmer-1.5-gfx1151-r5.1) | Glimmer 1.5 30B INT4 weights, R5 mixed and native workers, DFlash-2 policy | First public package with R4 and R5 GPU work, plus text rendering, tool argument and reporting fixes |
 | [Flash-Next T2 R2](https://github.com/LeoStehlik/skeptikal-strata/releases/tag/skeptikal-techie-v0.2.34-gfx1151-r2) | Existing two-pass release | No new archive |
 
-The R5.1 and R2.1 tags point to the same fork commit. They package different workers. We stayed on our v0.2.34 base and brought over selected changes after reviewing upstream [v0.2.41](https://github.com/Niko1221/Strata/releases/tag/v0.2.41), [v0.2.42](https://github.com/Niko1221/Strata/releases/tag/v0.2.42) and pending patches. The experimental R6 two-path decoder stays out. Our [R5 and R6 comparison](https://github.com/LeoStehlik/qwen4-vs-qwen3.8-flash-next-coding-bakeoff/blob/main/docs/glimmer-r5-r6.md) explains the decision.
+The R5.1 and R2.1 tags point to the same fork commit. They package different workers. We stayed on our v0.2.34 base and brought over selected changes after reviewing upstream [v0.2.41](https://github.com/Niko1221/Strata/releases/tag/v0.2.41), [v0.2.42](https://github.com/Niko1221/Strata/releases/tag/v0.2.42) and pending patches. The experimental R6 two-path decoder stays out. Our [R5 and R6 comparison](https://github.com/LeoStehlik/local-llm-coding-bakeoff/blob/main/docs/glimmer-r5-r6.md) explains the decision.
 
 ## What changed in R2.1 and R5.1
 
