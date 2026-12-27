@@ -57,7 +57,12 @@ def verify_files(root):
 
 def check_workers(root):
     files = verify_files(root)
-    require({Path("BUILD.json"), Path("tools/tiercel/glimmer.py"), Path("terminal/serve/server.py")}
+    require({Path("BUILD.json"), Path("tools/tiercel/glimmer.py"), Path("terminal/serve/server.py"),
+             Path("docs/glimmer-t2/ledger.jsonl"), Path("tools/tiercel/glimmer_t2_report.py"),
+             Path("tools/tiercel/glimmer_t2_answer.py"), Path("docs/glimmer-t2/serving.json"),
+             Path("docs/glimmer-t2/serving-audit.py"), Path("tools/tiercel/glimmer_termination.py"),
+             Path("docs/glimmer-t2/termination.jsonl"), Path("docs/glimmer-t2/boundary.json"),
+             Path("tools/tiercel/glimmer_t2_boundary.py")}
             <= files, "incomplete launcher")
     info = json.loads((root / "BUILD.json").read_text())
     require(info["base_revision"] == BASE and info["model_source"] == GUFO, "different base revision")
@@ -75,13 +80,15 @@ def check_workers(root):
 
 def check_adapter(folder):
     files = verify_files(folder)
-    require(Path("ADAPTER.json") in files, "missing adapter provenance")
+    expected = {"ADAPTER.json", "adapter.json", "adapter.safetensors", "README.md",
+                "LICENSE", "USAGE_POLICY.md", "LICENSE.basalt"}
+    require(files == {Path(f) for f in expected}, "unexpected adapter manifest contents")
     meta = json.loads((folder / "ADAPTER.json").read_text())
     require(meta["base_revision"] == BASE and meta["worker_sha256"] == DIGESTS[LOOP],
             "adapter target mismatch")
     path = folder / "adapter.safetensors"
     require({Path(path.name), Path("adapter.json")} <= files and
-            [p for p in files if p.suffix == ".safetensors"] == [Path(path.name)],
+            {p for p in files if p.suffix == ".safetensors"} == {Path(path.name)},
             "expected one FP32 adapter")
     require(sha(path) == meta["sha256"] and sha(path.with_suffix(".json")) == CONFIG,
             "adapter or configuration mismatch")
@@ -113,7 +120,7 @@ def check_adapter(folder):
 
 def check_plan(root, model, adapter):
     # The offline plan and inspect commands never load the GPU or open a socket.
-    for sidecar in (None, adapter):
+    for sidecar in ((None, adapter) if adapter is not None else (None,)):
         loop = sidecar is not None
         exe = root / "bin" / (LOOP if loop else STOCK)
         cmd = [sys.executable, "-ISB", str(root / "tools/tiercel/glimmer.py"),

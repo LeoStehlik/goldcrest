@@ -29,6 +29,8 @@ Follow `docs/GLIMMER_T2.md` in the runtime package. Pass the file `adapter.safet
 
 Training used generated examples with programmatically checked answers. We optimised the answer suffix and added a KL penalty against a single pass of the frozen target. Every update accumulated four examples. The configured run length in `training_recipe` counts optimiser updates. Multiply the selected update by four for the number of training examples that particular export saw.
 
+The preview measurements apply specifically to the adapter whose SHA-256 starts with `1e30a760d3b4`. That is update 150 of a 225-update run on the 8060S. This checkpoint had seen 600 examples. We selected it on the 20 development records before the independent comparisons. It predicted every target on those records in the BF16 training reference. On the native worker it predicted 906 of 907 target tokens, with 19 of 20 sequences entirely correct.
+
 The selection score records next-token predictions given the correct prefix. It can substantially overstate unaided generation accuracy. The test that matters is a fresh problem checked against an independent answer or executable tests. The reported immediate mode forces a final-answer header. Choosing a lower reasoning effort through the standard API permits reasoning and gives a different test.
 
 Use this sidecar for independent evaluation on text. Check results before acting on them. Two passes can introduce errors on questions stock handles correctly and can cost more wall time. Performance on short, artificial problems says little about extended coding, changing tool definitions, dialogue or long documents. We have no evidence for applying it to other base revisions, vision, or other quantisations.

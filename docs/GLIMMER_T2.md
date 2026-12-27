@@ -15,6 +15,14 @@ All four runs used greedy generation, the official assistant, a loaded worker, o
 
 The nine immediate gains came from five change-tracking problems, three invoices and one priority decision. All 60 earlier successes survived. The [original test inputs and method](https://github.com/LeoStehlik/skeptikal-strata/tree/f55a28b7fa34eba6270416e3033d5db2b338b1b2/docs/bench-results/2026-12-25-glimmer-r52-gfx1151) cover six problem families. An improvement on this test alone cannot establish better coding, conversational judgement or tool use.
 
+On the first new draw of 72 questions, stock immediate got 67 right and T2 immediate got all 72. Both xhigh runs scored 72. T2 immediate took 241.60 seconds against 285.58 for stock xhigh, winning on 63 questions. Reading the inputs cost T2 an extra 73.47 seconds. It saved 117.45 seconds generating the answers. The 43.98-second net saving compares **two different answer modes**. Stock was faster at the same mode.
+
+On a second new draw we reversed the order and measured only immediate answers. Stock got 64/72 in 165.95 seconds and T2 got 72/72 in 241.53 seconds. Across both new draws, T2 corrected 13 misses and lost none. Each worker generated 395 tokens. Of the extra 151.70 seconds T2 spent, 148.16 went to processing the inputs. A useful place to try T2 is a task that needs the accuracy of a longer answer but has a short, checkable result. These draws share six generators. They do not measure performance on new domains.
+
+The [720 measurements](glimmer-t2/ledger.jsonl) cover the archive and both new draws with the selected adapter and the matching stock worker. Each row has an input hash, output hash, answer, expected answer, timing, counts and exit evidence. The replay program recomputes the comparison from these rows.
+
+We also tested a change to the date in the chat template, a single input ID. With the new date, three stock immediate answers improved and five regressed. T2 immediate repeated all 72 output hashes. For xhigh, the date changed 134 of 144 hashes across the two workers. Their final answers were identical. Holding the date fixed and changing only the output allowance from 4,096 to 2,048 changed no hashes on these 144 runs. This sensitivity check reuses the same questions.
+
 ## Run the experiment
 
 Use the two unpacked archives in separate directories. Run the following in the unpacked runtime directory. Use a Linux Python 3.12 environment with the C++ runtime, OpenSSL and a compatible gfx1151 build of ROCm. Our test environment used ROCm 7.14.1. Set `ROCM_PATH` to your installation root.
@@ -27,6 +35,8 @@ export T2="/path/to/unpacked-adapter-directory"
 # The manifest covers every file in this worker archive.
 sha256sum --quiet --check SHA256SUMS
 python3 -ISB tools/tiercel/glimmer_loop_check.py --adapter "$T2"
+python3 -ISB tools/tiercel/glimmer_t2_report.py
+python3 -ISB docs/glimmer-t2/serving-audit.py
 python3 -ISB tools/tiercel/glimmer_weights.py "$MODELS" --draft
 python3 -ISB tools/tiercel/glimmer_loop_check.py --adapter "$T2" --model "$MODELS/INT4"
 ```
@@ -36,6 +46,39 @@ The weights check reads your local files. The [official Meta repository](https:/
 ```bash
 python3 -m venv .venv
 .venv/bin/python -m pip install -r terminal/requirements.txt
+```
+
+### Try the immediate mode on your own evidence
+
+The standard endpoint uses normal reasoning. For the short-answer experiment, use the separate reader. It accepts one JSON object per line on standard input and writes one result per line to standard output. It runs locally and executes no tools. Supply the relevant records in the question or provide earlier tool results in the message history.
+
+```bash
+echo '{"messages":[{"role":"user","content":"Use only these records. Newest revision wins. Rev 9 rack LIME. Rev 7 rack OAK. Return only the current rack in capitals."}]}' |
+  .venv/bin/python -IB tools/tiercel/glimmer_t2_answer.py \
+    --weights "$MODELS" --adapter "$T2" --mode immediate
+```
+
+Check the result status before using an answer. Truncated output has no answer. The expected rack is LIME. Each row keeps the worker’s `finish` and a separate `termination` object with the cause, evidence and counts. Direct runs have a null `api_finish_reason` because no HTTP request was made.
+
+Omit `--adapter` for the one-pass worker. Omit `--mode immediate` for xhigh. The default generation allowances are 48 and 4,096 tokens respectively. Set `--max-tokens` to change the allowance, or `--no-draft` to use only the target. Each line starts from the supplied messages with an empty prompt cache. A single process amortises startup across lines.
+
+For a question with prior tool results, include the original calls, tool definitions and results in the input. The reader uses the server's conversion of OpenAI-style tool history. JSON arguments can arrive as objects or strings. Neither mode executes a tool. An xhigh result that requests a function returns `needs_tool`. The reader is a direct client. Unlike the HTTP endpoint, it allows the worker to spend its entire generation budget reasoning.
+
+### Replay a recorded answer
+
+The following command regenerates all 72 inputs for this seed, checks the labels and prompt hashes and runs one question. It checks generated IDs and termination against the recorded response. The replay uses the original official assistant and the local update 150 sidecar. Omit `--adapter` to replay the stock result. Omit `--case` for a full block. Omitting `--out` together with `--case` checks the inputs without running inference.
+
+```bash
+.venv/bin/python -IB tools/tiercel/glimmer_t2_report.py \
+  --weights "$MODELS" --adapter "$T2" --seed 2026122701 \
+  --mode immediate --case invoice-06 --out replay.jsonl
+```
+
+The original records label immediate answers as `direct`. The current date in a new chat may differ from the date fixed in the benchmark. A ledger run reproduces the fixed template.
+
+### Start a separate server
+
+```bash
 export STRATA_API_KEY="$(.venv/bin/python -c 'import secrets; print(secrets.token_urlsafe(32))')"
 .venv/bin/python tools/tiercel/glimmer.py \
   --model "$MODELS/INT4" --draft "$MODELS/INT4-assistant" \
@@ -44,6 +87,59 @@ export STRATA_API_KEY="$(.venv/bin/python -c 'import secrets; print(secrets.toke
 ```
 
 This starts a private endpoint on `127.0.0.1:18262` with the model ID `muse-glimmer-1.5-30b-int4-loop2`. Add `--plan` before starting to see the resolved command. To return to stock, stop the test process and launch again without `--exe` and `--loop-adapter`. The normal model ID ends in `-int4`. No routing changes, boot services or downloads occur when verifying a package.
+
+## What the server does with a token limit
+
+The regular endpoint gives Glimmer a chance to finish. With xhigh and no explicit thinking budget, the R5.3 server begins reserving a share of the output at `max_tokens=1024`. At 2,048 output tokens the reasoning target is 1,536. The prompt has its own place in the context. A 2,049-token input and a 2,048-token allowance fit easily in 131,072 tokens.
+
+| Same prompts and output limits | Direct worker | Default HTTP |
+| --- | ---: | ---: |
+| Stock programming | 11/14 | 14/14 |
+| T2 programming | 12/14 | 14/14 |
+| Stock harder questions | 7/8 | 8/8 |
+| T2 harder questions | 5/8 | 8/8 |
+
+We tested the union of the six prompts that exhausted either worker. Setting `answer_room=false` in the isolated HTTP profile reproduced the direct response text, counts and stopping reason in all 12 comparisons. With the ordinary policy, both workers completed the same six correctly. All 14 HTTP programs in each arm passed the original 281 tests and 896 additional fixtures. These gains belong to the existing server policy. The direct and HTTP scores answer different questions.
+
+The first different token in the response assembled by the server was at position 1,539 on all six programming pairs and 771 on all six harder-question pairs. Positions start at one. Two introductory tokens precede the reasoning counter. At the threshold the server kept the prefix and added six control IDs. The second call had 504 output tokens available in both cases. Even the 0–14 extra IDs on the first worker pipe that the server discarded matched the unrestricted generation. With the reserve disabled, all twelve entire worker output hashes matched the corresponding direct runs.
+
+We kept the same 214-token question and moved the output limit. At 1,023 both workers ran out of tokens. At 1,024 both answered correctly in 522 tokens. At 1,279, 1,280 and 1,281 the first different output ID moved with the limit to position 770, 771 and 772. At 2,047 through 2,049 the workers finished without intervention and matched their unrestricted controls.
+
+With normal caching, six repeated requests and two streaming requests per worker reproduced all 16 complete token sequences and answers. Seven continuations reused a prefix. Nine read their continuation inputs in full. These tests used local loopback HTTP. They do not measure chat clients or concurrent traffic.
+
+The [serving records](glimmer-t2/serving.json) keep timing, hashes, intervention positions and test counts. The [audit](glimmer-t2/serving-audit.py) checks the stored receipts offline. It does not rerun inference or grade code.
+
+### Why did a request stop?
+
+The [termination records](glimmer-t2/termination.jsonl) distinguish the API label, final worker status, evidence for the stop and any earlier answer-room intervention. `output_budget` requires the final worker limit and the overall allowance to be reached, with a matching worker finish. `repetition_guard` requires a correlated server diagnostic. A response carrying only `finish_reason=length` is insufficient to identify either. Original API calls without worker receipts stay `unknown`, even where a later instrumented replay matched them.
+
+One stock request returned `length` after 278 of 2,048 output tokens. The server stopped it at 256 consecutive identical IDs. By the time the worker received STOP it had emitted 288. The repeated prompt itself had 2,048 input tokens. These are separate counts. A hypothesis about why a model starts repeating belongs to the controlled comparison, separate from the recorded reason the server stopped.
+
+We kept the instructions and expected answer (`PINE BIRCH`) fixed. The following table compares the stock worker directly, without the HTTP repetition guard or answer reserve. A repetition also consumed the full output allowance. “Limit” below means that no single ID ran for more than two tokens in a row.
+
+| Filler | 2,047 input IDs | 2,048 | 2,049 |
+| --- | --- | --- | --- |
+| Repeated `map` | Correct | Repetition | Correct |
+| Repeated `hill` | Correct | Correct | Correct |
+| Repeated `leaf` | Correct | Repetition | Repetition |
+| Varied words | Limit | Limit | Limit |
+
+The 2,048-token `map` case ended with 2,026 copies of one ID. Changing prefill chunks to 1,536 or 1,024 rows, restoring the full prompt or disabling drafting reproduced the complete output hash. Drafting accelerated this failed generation from 15.02 to 187.95 tokens per second. It matched the target on all six paired `map` and varied prompts.
+
+The split can affect other generations. At 2,049 input IDs, changing the chunk to 1,536 changed the output hashes of both `map` and varied padding, at positions 128 and 1,902 respectively. The grades stayed the same. This small experiment cannot determine the mechanism behind repetition or its frequency on user traffic.
+
+Over HTTP we tested `map` and varied padding on both workers at all three input lengths. Eleven of twelve answers were correct. Only stock with 2,048 input IDs and `map` failed. All six varied prompts used the answer reserve. The 767 [termination records](glimmer-t2/termination.jsonl) include 22 API `length` labels, of which 11 are confirmed output-limit stops, two are guard stops on that same repeated input and nine earlier calls lack a worker trace. These counts include controls and reruns.
+
+The [boundary fixtures](glimmer-t2/boundary.json) include twelve synthetic prompts with identical instructions, labels and answer key. The offline checks need only Python. The optional direct replay uses the stock worker, which can run beyond the point where HTTP would stop. The result file contains hashes and counts without the reasoning text.
+
+```bash
+python3 -ISB docs/glimmer-t2/serving-audit.py
+python3 -ISB tools/tiercel/glimmer_t2_boundary.py
+.venv/bin/python -IB tools/tiercel/glimmer_t2_boundary.py \
+  --weights "$MODELS" --case boundary-2048 --out repeated.jsonl
+.venv/bin/python -IB tools/tiercel/glimmer_t2_boundary.py \
+  --weights "$MODELS" --case varied-2048 --chunk 1536 --out varied.jsonl
+```
 
 ## How the second pass works
 

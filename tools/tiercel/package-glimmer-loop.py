@@ -24,6 +24,11 @@ PATHS = [
     "tools/tiercel/glimmer.py", "tools/tiercel/glimmer_loop_check.py",
     "tools/tiercel/glimmer_weights.py", "tools/tiercel/glimmer_weights.json",
     "tools/tiercel/glimmer_http_check.py", "tools/tiercel/build-glimmer.sh",
+    "tools/tiercel/glimmer_termination.py", "tools/tiercel/glimmer_t2_boundary.py",
+    "tools/tiercel/glimmer_check.py", "tools/tiercel/glimmer_a4_check.py",
+    "tools/tiercel/glimmer_prefill_check.py", "tools/tiercel/glimmer_report.py",
+    "tools/tiercel/glimmer_t2_report.py", "tools/tiercel/glimmer_t2_answer.py",
+    "docs/bench-results/2026-12-25-glimmer-r52-gfx1151/replay.py",
     "tools/tiercel/package-glimmer-loop.py", "engine/src/muse_glimmer",
     "engine/third_party/*/LICENSE", "engine/third_party/*/NOTICE.md",
     "docs/GLIMMER_T2.md", "docs/glimmer-t2",
@@ -153,6 +158,10 @@ def main():
             sidecar(args, rev, adapter)
             cmd += ["--adapter", adapter]
         subprocess.run(cmd, check=True)
+        subprocess.run([sys.executable, "-ISB", dest / "tools/tiercel/glimmer_t2_report.py"],
+                       check=True)
+        subprocess.run([sys.executable, "-ISB", dest / "docs/glimmer-t2/serving-audit.py"], check=True)
+        subprocess.run([sys.executable, "-ISB", dest / "tools/tiercel/glimmer_t2_boundary.py"], check=True)
         bundle(dest, args.out)
         if args.adapter:
             bundle(adapter, args.out)
