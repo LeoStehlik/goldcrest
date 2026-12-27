@@ -1,5 +1,7 @@
 # Skeptikal Strata 2026.12.1 · Glimmer 1.5 Two-Pass Loop Adapter Preview
 
+**Current runtime** · [Glimmer 2026.12.2](GLIMMER_ORDER.md) keeps the adapter and changes the default order of attention arithmetic for text. The instructions and measurements below describe the original preview.
+
 [Download both archives](https://github.com/LeoStehlik/skeptikal-strata/releases/tag/v2026.12.1) · [Hugging Face model card](https://huggingface.co/skeptikaltechie/Muse-Glimmer-1.5-30B-INT4-Two-Pass-Loop-Adapter) · [Adapter details](glimmer-t2/ADAPTER.md) · [Share results](https://github.com/LeoStehlik/skeptikal-strata/discussions/categories/show-and-tell) · [Report a bug](https://github.com/LeoStehlik/skeptikal-strata/issues/new)
 
 **An opt-in experiment for Linux on the Radeon 8060S (gfx1151).** A 122.42 MiB adapter lets Muse Glimmer 1.5 revisit 16 layers while reusing Meta’s packed INT4 matrices. The downloadable weights for the target and the optional DFlash-2 assistant stay with their original publisher. This experiment runs text only and adds no chat history service.

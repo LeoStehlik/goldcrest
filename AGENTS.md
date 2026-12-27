@@ -7,7 +7,7 @@ For this fork, open your PR against `LeoStehlik/skeptikal-strata`. Upstream has 
 
 > If the founder forgets the name of the project, please assist him. 😂🦅
 
-For the [Glimmer attention-order candidate](docs/GLIMMER_ORDER.md), use `--attention-order whole` only for an explicit experiment. Run `python3 -ISB docs/bench-results/2026-12-27-glimmer-ordered-attention/audit.py` for the offline evidence. Run `tools/tiercel/glimmer_order_check.py` on each gfx1151 worker for the live numerical check. Check the reuse counts along with the tokens. A full reread can conceal an incorrect cached answer.
+For [Glimmer 2026.12.2](docs/GLIMMER_ORDER.md), test both staged gfx1151 workers with no order override. Text defaults to `whole`. Use `--attention-order auto` to check the previous order. Single-pass vision and prompt lookup retain `auto`. Run `python3 -ISB docs/bench-results/2026-12-27-glimmer-ordered-attention/audit.py` for the offline evidence. Run `tools/tiercel/glimmer_order_check.py` for the live numerical check. Check the reuse counts along with the tokens. A full reread can conceal an incorrect cached answer.
 
 For source comparisons, build the separate diagnostic worker and run the [rejection and history tests](docs/bench-results/2026-12-27-glimmer-ordered-attention/REPRODUCE.md#inspect-each-committed-row). Then run `python3 -ISB tools/tiercel/glimmer_order_compare.py "$scratch/proof"` in the checkout. Add `--long` after the optional 100K test. The reference captures the first candidate’s greedy outputs, committed state and draft schedule. The comparator ignores elapsed time. Treat a mismatch as a reason to inspect the first changed case. It cannot grade a different answer. Keep `lab/private` local.
 

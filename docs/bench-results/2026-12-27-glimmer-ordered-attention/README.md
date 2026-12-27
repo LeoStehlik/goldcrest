@@ -1,6 +1,6 @@
 # The same ledger, two answers · Glimmer attention order on Strix Halo
 
-[Run the candidate](../../GLIMMER_ORDER.md) · [Reproduce the tests](REPRODUCE.md) · [Check the evidence offline](audit.py)
+[Run the release](../../GLIMMER_ORDER.md) · [Reproduce the tests](REPRODUCE.md) · [Check the evidence offline](audit.py)
 
 **27 December 2026 · Skeptikal Strata 2026.12.2-rc.1** · Linux on AMD Strix Halo gfx1151. Development candidate. The published [2026.12.1 preview](https://github.com/LeoStehlik/skeptikal-strata/releases/tag/v2026.12.1) and its trained adapter are unchanged.
 

@@ -1,8 +1,8 @@
 # Skeptikal Strata for AMD Strix Halo
 
-**[Skeptikal Strata 2026.12.1 · Glimmer 1.5 Two-Pass Loop Adapter Preview](https://github.com/LeoStehlik/skeptikal-strata/releases/tag/v2026.12.1)** · [**Adapter on Hugging Face**](https://huggingface.co/skeptikaltechie/Muse-Glimmer-1.5-30B-INT4-Two-Pass-Loop-Adapter)
+**[Skeptikal Strata 2026.12.2 · Glimmer 1.5 for Strix Halo](https://github.com/LeoStehlik/skeptikal-strata/releases/tag/v2026.12.2)** · [Install](docs/GLIMMER_ORDER.md#install) · [Two-pass adapter on Hugging Face](https://huggingface.co/skeptikaltechie/Muse-Glimmer-1.5-30B-INT4-Two-Pass-Loop-Adapter)
 
-[**Qwen downloads**](https://github.com/LeoStehlik/skeptikal-strata/releases/tag/skeptikal-techie-v0.2.34-gfx1151-r2.2) · [**Glimmer R5.3**](https://github.com/LeoStehlik/skeptikal-strata/releases/tag/skeptikal-techie-v0.2.34-glimmer-1.5-gfx1151-r5.3) · [Qwen setup](docs/SKEPTIKAL_TECHIE.md#runtime) · [Glimmer setup](docs/MUSE_GLIMMER.md#install-the-linux-binary) · [Local LLM Coding Bake-off](https://github.com/LeoStehlik/local-llm-coding-bakeoff)
+[**Qwen downloads**](https://github.com/LeoStehlik/skeptikal-strata/releases/tag/skeptikal-techie-v0.2.34-gfx1151-r2.2) · [**Glimmer R5.3**](https://github.com/LeoStehlik/skeptikal-strata/releases/tag/skeptikal-techie-v0.2.34-glimmer-1.5-gfx1151-r5.3) · [Qwen setup](docs/SKEPTIKAL_TECHIE.md#runtime) · [Glimmer setup](docs/GLIMMER_ORDER.md#install) · [Local LLM Coding Bake-off](https://github.com/LeoStehlik/local-llm-coding-bakeoff)
 
 I’m Leo, the Skeptikal Techie. I maintain this independent fork of [Niko Veit’s Strata](https://github.com/Niko1221/Strata) for the Radeon 8060S in AMD’s Strix Halo. I build and test it on Tiercel, my Ryzen AI Max+ 395 with 128 GB of unified memory.
 
@@ -51,7 +51,7 @@ On **144 fresh synthetic questions** with fixed tool results, stock got **131** 
 
 [Install and run](docs/GLIMMER_T2.md#run-the-experiment) · [Engineering notes](https://github.com/LeoStehlik/skeptikal-strata/discussions/1) · [DFlash and cache checks](docs/bench-results/2026-12-27-glimmer-t2-tap25/README.md) · [Share results](https://github.com/LeoStehlik/skeptikal-strata/discussions/categories/show-and-tell) · [Report a bug](https://github.com/LeoStehlik/skeptikal-strata/issues/new) · [Cite this release](CITATION.cff)
 
-**Development branch.** [The same prompt, two different answers](docs/GLIMMER_ORDER.md). We reproduced a stock Glimmer answer changing from 86 to 62 when 16 tokens remained to read. The candidate adds `--attention-order whole` for both workers. A [100K test](docs/bench-results/2026-12-27-glimmer-ordered-attention/MEDIUM.md) measured 145 ms to read the next 17 tokens with the option enabled. The published preview remains unchanged.
+**[The same prompt, two different answers](docs/GLIMMER_ORDER.md).** Our single-pass worker returned 86 on a fresh read and 62 when it had only 16 tokens left to read. In 2026.12.2 the two workers use the same attention order for both paths by default. [Why the order matters](docs/bench-results/2026-12-27-glimmer-ordered-attention/README.md) · [The cost at 100K](docs/bench-results/2026-12-27-glimmer-ordered-attention/MEDIUM.md).
 
 ## Linux downloads
 
@@ -59,7 +59,7 @@ Qwen4 and Flash-Next are stable. Muse Glimmer 1.5 is a preview. You supply the m
 
 | Linux download | Model | What's enabled |
 | --- | --- | --- |
-| [Glimmer T2 2026.12.1](https://github.com/LeoStehlik/skeptikal-strata/releases/tag/v2026.12.1) | Meta Muse Glimmer 1.5 30B INT4, original packed weights | Native W4A8 by default. Download both archives to opt into two passes with the 122 MiB adapter. Text only. |
+| [Glimmer 2026.12.2](https://github.com/LeoStehlik/skeptikal-strata/releases/tag/v2026.12.2) | Meta Muse Glimmer 1.5 30B INT4 | Native W4A8, consistent text attention by default. [Use one or two passes](docs/GLIMMER_ORDER.md). The v2026.12.1 adapter is unchanged. |
 | [Qwen4 Q8_0 + BF16 R2.2](https://github.com/LeoStehlik/skeptikal-strata/releases/download/skeptikal-techie-v0.2.34-gfx1151-r2.2/skeptikal-strata-v0.2.34-gfx1151-r2.2-qwen4-q8-bf16.tar.gz) | Qwen4-35B-A3B, Q8_0 backbone and BF16 per-layer embeddings | One pass, MTP depth 3, verified HIP projections, 8 GiB conversation cache, GDSF eviction and short prefix checkpoints |
 | [Flash-Next T2 R2.2](https://github.com/LeoStehlik/skeptikal-strata/releases/download/skeptikal-techie-v0.2.34-gfx1151-r2.2/skeptikal-strata-v0.2.34-gfx1151-r2.2-flash-next-t2.tar.gz) | Qwen3.8 Flash-Next UD-Q4_K_XL with Alexey Fateev’s loop adapter | Two passes with corrected GDN head order and DFlash2 up to eight tokens. Adaptive windows are opt-in with `--hybridspec`. |
 | [Muse Glimmer 1.5 R5.3 preview](https://github.com/LeoStehlik/skeptikal-strata/releases/download/skeptikal-techie-v0.2.34-glimmer-1.5-gfx1151-r5.3/skeptikal-strata-v0.2.34-gfx1151-glimmer-1.5-int4-r5.3.tar.gz) | Meta Muse Glimmer 1.5 30B INT4, packed safetensors | Native W4A8 for every prompt. 131,072 tokens, xhigh reasoning, optional DFlash-2. |

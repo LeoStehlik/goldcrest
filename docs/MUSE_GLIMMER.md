@@ -1,6 +1,6 @@
 # Muse Glimmer 1.5 on Skeptikal Strata
 
-**Source candidate ·** [Stable attention order on gfx1151](GLIMMER_ORDER.md) covers the new text-only option for single and two-pass runs. The published workers still use automatic dispatch.
+**[Glimmer 2026.12.2](GLIMMER_ORDER.md)** is the current Linux preview. It defaults to consistent text attention in native single-pass and two-pass Glimmer. Use the same two-pass adapter as v2026.12.1. The R5.3 instructions below describe the older single-pass release.
 
 For **[Glimmer 1.5 Two-Pass Loop Adapter Preview](GLIMMER_T2.md)** use the [2026.12.1 release](https://github.com/LeoStehlik/skeptikal-strata/releases/tag/v2026.12.1). Its runtime includes the stock worker below and a second, loop-enabled worker. Start in a separate directory and follow the two-pass guide.
 

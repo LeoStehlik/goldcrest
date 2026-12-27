@@ -55,7 +55,7 @@ python3 -B "$check" --weights "$MODELS" --report t2.json \
     --exe build-order-t2/strata-muse-glimmer-loop --loop-adapter "$ADAPTER"
 ```
 
-To reproduce the negative controls, add `--default-control` and use new report names. This leaves the order unset. Use either the published workers or the new builds. The exit code must be nonzero if any pair differs. Check the report for the mismatches and for all 34 completed requests. A missing executable, failed load or truncated run is an error.
+With the v2026.12.2 checker, use no order switch for the new default. Add `--attention-order whole` for RC.1 or RC.2 workers. To reproduce the negative controls, use new report names and add `--default-control` for original v2026.12.1 workers or `--attention-order auto` for v2026.12.2. The exit code must be nonzero if any pair differs. Check the report for the mismatches and for all 34 completed requests. A missing executable, failed load or truncated run is an error.
 
 The ID digest is SHA-256 over unsigned 32-bit little-endian IDs. The 1,617-token case is `changes-04` from the direct-answer seed 12252026. The four padded lengths are stress tests only. The tool-result tasks use the release generator and tokenizer. For every other ledger item we cleared state, submitted all but 16 IDs for prefill, then submitted the full sequence with the 48-token direct allowance. Only the last 16 tokens may be fresh. Correctness requires a complete exact answer including end of sequence. The prompt template has a fixed date and an immediate-answer header.
 

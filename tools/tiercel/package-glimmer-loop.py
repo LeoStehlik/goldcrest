@@ -167,7 +167,8 @@ def main():
             parser.error("--ordered uses the published sidecar without repackaging it")
         check.check_adapter(args.ordered.resolve(), check.ADAPTER_SOURCE)
         version = check.TEXT_VERSION
-        PATHS.extend(["tools/tiercel/glimmer_order_check.py", "docs/GLIMMER_ORDER.md",
+        PATHS.extend(["CITATION.cff", "tools/tiercel/glimmer_order_compare.py",
+                      "tools/tiercel/glimmer_order_check.py", "docs/GLIMMER_ORDER.md",
                       check.ORDER_DATA.as_posix()])
     if args.adapter and not (args.receipt and args.basalt_license):
         parser.error("--adapter needs --receipt and --basalt-license")

@@ -5,24 +5,23 @@ message: >-
   projects you use. Francis Goldfinch is an AI coding agent working with Leo
   Stehlik, who maintains this fork and is responsible for the release.
 type: software
-title: "Skeptikal Strata for AMD Strix Halo — Glimmer 1.5 Two-Pass Loop Adapter Preview"
+title: "Skeptikal Strata for AMD Strix Halo — Glimmer 1.5 Consistent Text Attention"
 authors:
   - family-names: Stehlik
     given-names: Leo
     alias: Skeptikal Techie
     website: "https://github.com/LeoStehlik"
   - name: "Francis Goldfinch (AI coding agent)"
-version: "2026.12.1"
+version: "2026.12.2"
 date-released: "2026-12-27"
-commit: "3d17bc21294ac3104c7c3025eb6c87f2c7accb95"
 repository-code: "https://github.com/LeoStehlik/skeptikal-strata"
-url: "https://github.com/LeoStehlik/skeptikal-strata/releases/tag/v2026.12.1"
+url: "https://github.com/LeoStehlik/skeptikal-strata/releases/tag/v2026.12.2"
 abstract: >-
-  This release integrates a second visit to layers 18 through 33 of Muse
-  Glimmer 1.5 30B into the Strix Halo HIP worker. Each visit has independent
-  key and value state. A separately trained adapter leaves the original
-  Meta INT4 weights unchanged. The release includes the adapter trained
-  on a Radeon 8060S, the text inference runtime and paired measurements.
+  The two Glimmer 1.5 workers on AMD Strix Halo use the same order of
+  attention reductions for full and partially cached prompts, generation
+  and draft verification. The two-pass worker reuses the separately trained
+  adapter from v2026.12.1 and the original Meta INT4 weights. This release
+  includes the HIP implementation and paired measurements.
 keywords:
   - AMD Strix Halo
   - gfx1151
