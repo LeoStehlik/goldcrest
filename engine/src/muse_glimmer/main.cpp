@@ -15,7 +15,7 @@ static double elapsed(Clock::time_point start) {
 
 struct Options {
     std::string model, draft;
-    std::string attention_order = "auto";
+    std::string attention_order;
 #ifdef STRATA_MUSE_LOOP_EXPERIMENT
     std::string adapter;
 #endif
@@ -57,6 +57,14 @@ struct Options {
         if (!adapter.empty() && (vision || prompt_lookup))
             throw std::invalid_argument("experimental two-pass mode supports text without lookup only");
 #endif
+        // Resolve after parsing, since vision and lookup can appear in either order.
+        if (attention_order.empty()) {
+#ifdef STRATA_MUSE_ATTENTION_ORDER
+            attention_order = (vision || prompt_lookup) ? "auto" : "whole";
+#else
+            attention_order = "auto";
+#endif
+        }
         if (attention_order == "whole") {
 #ifndef STRATA_MUSE_ATTENTION_ORDER
             throw std::invalid_argument("whole attention needs the gfx1151 staged build");
@@ -241,6 +249,9 @@ int main(int argc, char **argv) {
             std::cout << "strata-muse-glimmer --inspect|--serve --model DIR [--dflash-model DIR] [--vision] [--prompt-lookup]\n"
 #ifdef STRATA_MUSE_LOOP_EXPERIMENT
                          "  [--loop-adapter checkpoint.safetensors] (experimental text-only)\n"
+#endif
+#ifdef STRATA_MUSE_ATTENTION_ORDER
+                         "  [--attention-order whole|auto] (whole for text, auto for vision or lookup)\n"
 #endif
                          "  [--ctx 131072] [--chunk 2048] [--min-free-mib 16384]\n"
                          "  [--conversation-cache-mib 4096] [--conversation-cache-slots 4]\n"
