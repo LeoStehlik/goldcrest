@@ -36,7 +36,7 @@ def quick(family, trial):
     data = json.loads(f.read_bytes())
     tag = "int" if trial else "ref"
     obj = read(f"{tag}-{family}-quick")
-    want = package.ORDER_DIGESTS if trial else package.DIGESTS
+    want = package.FIRST_ORDER_DIGESTS if trial else package.DIGESTS
     require(obj["binary_sha256"] == want[FAMILIES[family]], "wrong binary")
     require(obj["fixture_sha256"] == package.sha(f), "fixture mismatch")
     rows = {r["label"]: r for r in obj["runs"]}
@@ -107,7 +107,7 @@ def ledgers(family, reference, reports):
         counts[0] += x["right"]
         for i, k in enumerate(("release", "trial"), 1):
             r = e[k]
-            pins = package.DIGESTS if k == "release" else package.ORDER_DIGESTS
+            pins = package.DIGESTS if k == "release" else package.FIRST_ORDER_DIGESTS
             require(r["binary"] == pins[FAMILIES[family]], "ledger worker")
             require(r["fresh"] == 16 and r["reused"] + 16 == x["prompt"], "wrong ledger split")
             changed = not same(r, x, ("sha256", "finish", "tokens"))
@@ -398,7 +398,7 @@ def get_runs(tag, run, mode):
     if mode in ("auto", "whole"):
         require(
             "attention_order=" + mode in info
-            and run["binary"] == package.ORDER_DIGESTS[package.LOOP],
+            and run["binary"] == package.FIRST_ORDER_DIGESTS[package.LOOP],
             "candidate",
         )
     elif mode == "original":
@@ -500,7 +500,7 @@ def check_default(family, ref):
     data = read("default-" + family + "-quick")
     require(
         "attention_order=auto" in data["info"].split()
-        and data["binary_sha256"] == package.ORDER_DIGESTS[FAMILIES[family]],
+        and data["binary_sha256"] == package.FIRST_ORDER_DIGESTS[FAMILIES[family]],
         "default order",
     )
     require(
@@ -525,7 +525,7 @@ def tool_result():
     for f, target in FAMILIES.items():
         doc = data[f]
         require(
-            doc["worker"] == package.ORDER_DIGESTS[target]
+            doc["worker"] == package.FIRST_ORDER_DIGESTS[target]
             and doc["order"] == "whole"
             and doc["effort"] == "xhigh"
             and doc["model"] == package.TARGET + ("-loop2" if f == "t2" else "")
@@ -585,7 +585,7 @@ def builds():
     for family, binary in FAMILIES.items():
         report = reports[family]
         require(
-            report["clean_worker"] == report["tested_worker"] == package.ORDER_DIGESTS[binary]
+            report["clean_worker"] == report["tested_worker"] == package.FIRST_ORDER_DIGESTS[binary]
             and report["checked_out"] == "27fc6ffe2666bcdbf0fe947b776d185b86ff8d6d"
             and set(report["ctest_passed_seconds"]) == names
             and (report["exact_comparisons"], report["exact_values"]) == (295, 60719104),
@@ -600,7 +600,7 @@ def long_workload():
     require(set(trials) == {"auto", "whole"}, "incomplete long workload")
     reference = trials["whole"]["pairs"][0]["generation"]
     for mode, t in trials.items():
-        binary = (package.DIGESTS if mode == "auto" else package.ORDER_DIGESTS)[package.LOOP]
+        binary = (package.DIGESTS if mode == "auto" else package.FIRST_ORDER_DIGESTS)[package.LOOP]
         info = set(t["info"].split())
         require(
             t["binary"] == binary
@@ -856,6 +856,10 @@ def main():
     short_times()
     long_times()
     long_workload()
+    sys.path.insert(0, str(HERE))
+    from medium import check_medium
+
+    check_medium()
 
 
 if __name__ == "__main__":

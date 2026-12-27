@@ -27,14 +27,27 @@ DIGESTS = {
 
 # This candidate deliberately reuses the already published training export.
 # Keep the original verifier pins intact for the archived experiments.
-ORDER_VERSION = "2026.12.2-rc.1"
-ORDER_SOURCE = "27fc6ffe2666bcdbf0fe947b776d185b86ff8d6d"
-ORDER_TREE = "e5e333746f58b391aec5dac8a584f1e675ca2315"  # engine/src/muse_glimmer
+# The first study is immutable. Identify both worker families even when the
+# new candidate has identical answers on the regression inputs.
+FIRST_ORDER_VERSION = "2026.12.2-rc.1"
+FIRST_ORDER_DIGESTS = {
+    STOCK: "534bd11bb405294a6536ab239982de8912ea793ed4c15b18eb1cd89164c5a0c9",
+    LOOP: "34dba660fe8b8037d4fac5b4db5676c0d0bfa908e4428cdb89d0d1ae47a16f2f",
+}
+ORDER_VERSION = "2026.12.2-rc.2"
+ORDER_SOURCE = "ac03d096d8387d3eee6e0e89983128936fa26ca8"
+ORDER_TREE = "e8e96cbf8422703a68786b93c82d14158de58892"  # engine/src/muse_glimmer
 ADAPTER_SOURCE = "3d17bc21294ac3104c7c3025eb6c87f2c7accb95"
 ORDER_DATA = Path("docs/bench-results/2026-12-27-glimmer-ordered-attention")
 ORDER_DIGESTS = {
-    STOCK: "534bd11bb405294a6536ab239982de8912ea793ed4c15b18eb1cd89164c5a0c9",
-    LOOP: "34dba660fe8b8037d4fac5b4db5676c0d0bfa908e4428cdb89d0d1ae47a16f2f",
+    STOCK: "ab1a7cc8a7588505d5d8693457eb7008febc1b59d550403ba19570c80379ceb2",
+    LOOP: "1921458e1077fc8af36312627368fbd1b3f8d1e9cc4101d95bac3371ab112be9",
+}
+ORDER_BUILDS = {
+    FIRST_ORDER_VERSION: ("27fc6ffe2666bcdbf0fe947b776d185b86ff8d6d",
+                          "e5e333746f58b391aec5dac8a584f1e675ca2315",
+                          FIRST_ORDER_DIGESTS),
+    ORDER_VERSION: (ORDER_SOURCE, ORDER_TREE, ORDER_DIGESTS),
 }
 CONFIG = "4cb8f3900991cd47db0249686507a43a5354f36f6a9718c8e78cab103a69c0f6"
 PARAMETERS = 32_077_312
@@ -90,15 +103,27 @@ def check_workers(root, *, ordered=False):
              Path("tools/tiercel/glimmer_t2_boundary.py"), Path("docs/glimmer-t2/systems.json")}
             <= files, "incomplete launcher")
     info = json.loads((root / "BUILD.json").read_text())
-    version = ORDER_VERSION if ordered else VERSION
+    version = info.get("version") if ordered else VERSION
+    digests = DIGESTS
+    if ordered:
+        require(isinstance(version, str) and version in ORDER_BUILDS, "unknown attention build")
+        engine_source, tree, digests = ORDER_BUILDS[version]
     revision = check_release(info, "source", version=version)
     if ordered:
         require({Path("tools/tiercel/glimmer_order_check.py"), ORDER_DATA / "fixtures.json",
                  Path("docs/GLIMMER_ORDER.md"), ORDER_DATA / "README.md",
                  ORDER_DATA / "SHA256SUMS", ORDER_DATA / "audit.py"} <= files, "incomplete attention order checks")
+        if version == ORDER_VERSION:
+            require({ORDER_DATA / "MEDIUM.md", ORDER_DATA / "medium.py",
+                     ORDER_DATA / "records/medium-build.json",
+                     ORDER_DATA / "records/medium-sweep.tsv",
+                     ORDER_DATA / "records/medium-repeat.tsv",
+                     ORDER_DATA / "records/medium-long.json",
+                     ORDER_DATA / "records/medium-stock-quick.json",
+                     ORDER_DATA / "records/medium-t2-quick.json"} <= files, "incomplete medium-row checks")
         evidence = verify_files(root / ORDER_DATA)
         require({ORDER_DATA / name for name in evidence} <= files, "unlisted attention evidence")
-        require(info.get("engine_source") == ORDER_SOURCE and info.get("glimmer_tree") == ORDER_TREE,
+        require(info.get("engine_source") == engine_source and info.get("glimmer_tree") == tree,
                 "wrong Glimmer source")
         require(info.get("attention_order") == {"default": "auto", "experiment": "whole"}
                 and info.get("adapter_source") == ADAPTER_SOURCE, "wrong attention order profile")
@@ -107,7 +132,7 @@ def check_workers(root, *, ordered=False):
             and info["gpu"] == "gfx1151" and info["dflash_taps"] == [1, 13, 41, 53, 65]
             and info["pass_two"] == [18, 34] and info["default_adapter"] is None,
             "unexpected deployment settings")
-    for exe, digest in (ORDER_DIGESTS if ordered else DIGESTS).items():
+    for exe, digest in digests.items():
         name = Path("bin") / exe
         require(name in files and info["binaries"][exe] == digest and sha(root / name) == digest,
                 f"unverified {exe}")
@@ -188,7 +213,8 @@ def check_plan(root, model, adapter, *, order=None):
 def verify_runtime(root):
     """Select pinned workers, then verify which export the client must load."""
     identity = root / "BUILD.json"
-    ordered = identity.is_file() and json.loads(identity.read_bytes()).get("version") == ORDER_VERSION
+    version = json.loads(identity.read_bytes()).get("version") if identity.is_file() else None
+    ordered = isinstance(version, str) and version in ORDER_BUILDS
     revision = check_workers(root, ordered=ordered)
     return ordered, ADAPTER_SOURCE if ordered else revision
 

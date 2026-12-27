@@ -1,0 +1,48 @@
+{
+  "stock": {
+    "checked_out": "ac03d096d8387d3eee6e0e89983128936fa26ca8",
+    "clean_worker": "ab1a7cc8a7588505d5d8693457eb7008febc1b59d550403ba19570c80379ceb2",
+    "tested_worker": "ab1a7cc8a7588505d5d8693457eb7008febc1b59d550403ba19570c80379ceb2",
+    "ctest_passed_seconds": {
+      "muse.attention_wave": 5.56159,
+      "muse.attention_stage": 5.4337,
+      "muse.attention_order": 1.83562,
+      "muse.input": 0.0239138,
+      "muse.cache_decode": 0.486609,
+      "muse.cache_gdsf": 0.48576,
+      "muse.config": 0.0205968,
+      "muse.draft_policy": 0.0210938,
+      "muse.weights": 0.320365,
+      "muse.projection": 0.981531,
+      "muse.attention": 0.175434,
+      "muse.executor": 1.23804,
+      "muse.drafter": 0.899998,
+      "muse.vision_encoder": 0.35739
+    },
+    "exact_comparisons": 609,
+    "exact_values": 86630400
+  },
+  "t2": {
+    "checked_out": "ac03d096d8387d3eee6e0e89983128936fa26ca8",
+    "clean_worker": "1921458e1077fc8af36312627368fbd1b3f8d1e9cc4101d95bac3371ab112be9",
+    "tested_worker": "1921458e1077fc8af36312627368fbd1b3f8d1e9cc4101d95bac3371ab112be9",
+    "ctest_passed_seconds": {
+      "muse.attention_wave": 5.53979,
+      "muse.attention_stage": 5.46149,
+      "muse.attention_order": 1.84097,
+      "muse.input": 0.0227885,
+      "muse.cache_decode": 0.493496,
+      "muse.cache_gdsf": 0.492233,
+      "muse.config": 0.0225792,
+      "muse.draft_policy": 0.0207251,
+      "muse.weights": 0.32505,
+      "muse.projection": 0.976609,
+      "muse.attention": 0.17643,
+      "muse.executor": 1.25199,
+      "muse.drafter": 0.891392,
+      "muse.vision_encoder": 0.354899
+    },
+    "exact_comparisons": 609,
+    "exact_values": 86630400
+  }
+}

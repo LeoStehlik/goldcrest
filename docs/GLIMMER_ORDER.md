@@ -1,4 +1,4 @@
-# Skeptikal Strata 2026.12.2-rc.1 · Glimmer attention order
+# Skeptikal Strata 2026.12.2-rc.2 · Glimmer attention order
 
 With one 1,617-token warehouse ledger, Glimmer returned **86** on a fresh read and **62** when 16 tokens remained after prefix reuse. Both runs were greedy. The correct answer was 86. This candidate lets you keep the same attention arithmetic when the worker switches from a large read to a short read, generates a token or verifies a draft.
 
@@ -12,6 +12,8 @@ The weights, loop adapter, two sets of state for repeated layers, visit 41 draft
 
 **Trade-off.** Whole order can change a generated answer and costs time during long-context decoding. The comparison is a cached read against a fresh read of *the same token sequence*. Consistency does not tell you whether the answer is right. The [measurements and limitations](bench-results/2026-12-27-glimmer-ordered-attention/README.md) include the deliberately changed drafts and a fixed replay of the previous release’s generated history.
 
+The [17-row follow-up study](bench-results/2026-12-27-glimmer-ordered-attention/MEDIUM.md) covers the second candidate. Its two-pass worker processed 17 added tokens after 100,858 cached positions in 145 ms, down from 200 ms on the first candidate. The complete eight-token reply took 519 ms. Both reached the same output cap while writing the history. These are medians on one stress workload.
+
 ## Check the runtime archive
 
 Use a fresh directory. Set `ROCM_PATH` to the ROCm root and `MODELS` to the directory containing the official `INT4` and `INT4-assistant` folders. For two passes set `T2` to the unpacked [v2026.12.1 adapter directory](https://github.com/LeoStehlik/skeptikal-strata/releases/tag/v2026.12.1). The adapter and Meta weights are separate downloads. Existing users can reuse their verified files.
@@ -19,7 +21,7 @@ Use a fresh directory. Set `ROCM_PATH` to the ROCm root and `MODELS` to the dire
 ```bash
 set -e
 export LD_LIBRARY_PATH="${ROCM_PATH:?}/lib:$ROCM_PATH/lib/rocm_sysdeps/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
-pkg=skeptikal-strata-2026.12.2-rc.1-glimmer-1.5-t2-linux-x86_64-gfx1151
+pkg=skeptikal-strata-2026.12.2-rc.2-glimmer-1.5-t2-linux-x86_64-gfx1151
 sha256sum --strict --check "$pkg.tar.gz.sha256"
 tar -xzf "$pkg.tar.gz"
 cd "$pkg"

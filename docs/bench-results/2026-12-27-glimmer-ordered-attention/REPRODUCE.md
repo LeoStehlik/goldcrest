@@ -12,7 +12,7 @@ The audit compares individual prompt hashes, output hashes, stop reasons and exa
 
 ## Build the workers
 
-We used one Ryzen AI Max+ 395 with Radeon 8060S (gfx1151), 128 GB unified memory, Ubuntu 26.04, ROCm 7.14.1 and Python 3.12.16. Use a full checkout with the v2026.12.1 tag and the older source revision `da0bdd2502ae83270b1314d207655244cebfbfae`. The 100K prompt reads that fixed source tree. The candidate engine revision in this study is `27fc6ffe2666bcdbf0fe947b776d185b86ff8d6d`.
+We used one Ryzen AI Max+ 395 with Radeon 8060S (gfx1151), 128 GB unified memory, Ubuntu 26.04, ROCm 7.14.1 and Python 3.12.16. Use a full checkout with the v2026.12.1 tag and the older source revision `da0bdd2502ae83270b1314d207655244cebfbfae`. The 100K prompt reads that fixed source tree. The first engine revision is `27fc6ffe2666bcdbf0fe947b776d185b86ff8d6d`. The [second candidate](MEDIUM.md) uses `ac03d096d8387d3eee6e0e89983128936fa26ca8`. The instructions build the version in the current checkout. To rebuild the first candidate with its original packaging pins, use a separate checkout at `af164ead62d9a72c6838ef03aa9d82f9ee3afe8b`.
 
 Set absolute paths. `MODELS` contains the two Meta directories, `INT4` and `INT4-assistant`. `T2` is the unpacked v2026.12.1 adapter directory. The update 150 FP32 adapter is unchanged. For the worker and sidecar setup, see [the operator guide](../../GLIMMER_ORDER.md).
 
@@ -66,6 +66,7 @@ This optional step runs two purpose-built probes. Keep the output directory priv
 ```bash
 study=docs/bench-results/2026-12-27-glimmer-ordered-attention
 scratch=$(mktemp -d)
+python3 -B -c 'import numpy, regex'
 bash "$study/diagnostics/prepare.sh" "$scratch/proof"
 (
     cd "$scratch/proof"

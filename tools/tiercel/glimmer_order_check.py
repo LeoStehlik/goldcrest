@@ -2,7 +2,7 @@
 """Exercise text inference with fresh, cached, drafted and generated prefixes.
 
 Run once per binary. Compares every emitted token ID and termination reason.
-The GPU CTests cover hidden state and deliberate rejection at the kernel level.
+The separate diagnostic worker checks hidden state and deliberate draft rejection.
 """
 
 from __future__ import annotations

@@ -6,6 +6,8 @@
 
 **Glimmer gave two answers to the same question.** A fresh read gave 86. Reusing the first 1,601 tokens gave 62. The new `--attention-order whole` mode gave 86 both times. All 34 paired checks passed across single-pass and two-pass Glimmer. It took 104 ms to process the 17 new tokens after a 512-token generated history. The longer tests show why the new mode remains opt-in.
 
+**Follow-up.** The [second candidate](MEDIUM.md) kept the same answers on the regression inputs and reduced a 100K follow-up from 200 ms to 145 ms for the 17 fresh tokens. The measurements below are from the first candidate.
+
 ## How to get 62 from a ledger worth 86
 
 Three posted changes applied to the RIDGE order. Add 62, replace the quantity with 47, then add 39. Ignore two entries for another order. The prompt listed those changes out of sequence and asked for the final integer. The correct answer was 86.

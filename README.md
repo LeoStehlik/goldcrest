@@ -51,7 +51,7 @@ On **144 fresh synthetic questions** with fixed tool results, stock got **131** 
 
 [Install and run](docs/GLIMMER_T2.md#run-the-experiment) · [Engineering notes](https://github.com/LeoStehlik/skeptikal-strata/discussions/1) · [DFlash and cache checks](docs/bench-results/2026-12-27-glimmer-t2-tap25/README.md) · [Share results](https://github.com/LeoStehlik/skeptikal-strata/discussions/categories/show-and-tell) · [Report a bug](https://github.com/LeoStehlik/skeptikal-strata/issues/new) · [Cite this release](CITATION.cff)
 
-**Development branch.** [The same prompt, two different answers](docs/GLIMMER_ORDER.md). We reproduced a stock Glimmer answer changing from 86 to 62 when 16 tokens remained to read. The candidate adds `--attention-order whole` for both workers. The published preview remains unchanged.
+**Development branch.** [The same prompt, two different answers](docs/GLIMMER_ORDER.md). We reproduced a stock Glimmer answer changing from 86 to 62 when 16 tokens remained to read. The candidate adds `--attention-order whole` for both workers. A [100K test](docs/bench-results/2026-12-27-glimmer-ordered-attention/MEDIUM.md) measured 145 ms to read the next 17 tokens with the option enabled. The published preview remains unchanged.
 
 ## Linux downloads
 

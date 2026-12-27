@@ -36,6 +36,21 @@ class ReleaseTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "source revisions differ"):
                 check.check_adapter(root, "b" * 40)
 
+    def test_both_attention_candidates_reuse_the_original_adapter(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for version in (check.FIRST_ORDER_VERSION, check.ORDER_VERSION):
+                with self.subTest(version=version), patch.object(
+                    check, "check_workers", return_value="b" * 40
+                ) as workers:
+                    (root / "BUILD.json").write_text(json.dumps({"version": version}))
+                    self.assertEqual(check.verify_runtime(root), (True, check.ADAPTER_SOURCE))
+                    workers.assert_called_once_with(root, ordered=True)
+        for worker in (check.STOCK, check.LOOP):
+            self.assertEqual(len({check.DIGESTS[worker], check.FIRST_ORDER_DIGESTS[worker],
+                                  check.ORDER_DIGESTS[worker]}), 3)
+        self.assertEqual(set(check.ORDER_BUILDS), {check.FIRST_ORDER_VERSION, check.ORDER_VERSION})
+
     def test_candidate_uses_the_published_adapter_with_both_orders(self):
         with TemporaryDirectory() as tmp:
             root = Path(tmp)
