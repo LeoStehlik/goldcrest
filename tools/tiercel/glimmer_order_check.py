@@ -47,10 +47,18 @@ def compare(control, candidate, reuse):
         check(control[key] == candidate[key], f"{name} changed {key} versus {control['label']}")
 
 
+def record_pair(report, control, candidate, reuse):
+    """Continue through visible output differences, but never hide a broken run."""
+    try:
+        compare(control, candidate, reuse)
+    except RuntimeError as err:
+        report.setdefault("failures", []).append(str(err))
+    report.setdefault("pairs", []).append([control["label"], candidate["label"]])
+
+
 def exercise(worker, report):
     data = fixtures()
     ledger, review = data["ledger"], data["review"]
-    checks = []
 
     def clear():
         worker.send("CLEAR")
@@ -70,8 +78,7 @@ def exercise(worker, report):
         return out, entry
 
     def paired(control, trial, reuse):
-        compare(control, trial, reuse)
-        checks.append([control["label"], trial["label"]])
+        record_pair(report, control, trial, reuse)
 
     # The ledger is an unmodified v2026.12.1 immediate-answer prompt.
     # Longer inputs are numerical controls with extra filler before the last 64 IDs.
@@ -113,7 +120,6 @@ def exercise(worker, report):
     clear()
     _, reference = read("generate-target", review, 513)
     paired(reference, generation, 0)
-    report["pairs"] = checks
 
 
 def main():
@@ -128,12 +134,16 @@ def main():
     parser.add_argument(
         "--report", type=Path, required=True, help="new file for content-free evidence"
     )
+    parser.add_argument(
+        "--default-control",
+        action="store_true",
+        help="omit the order switch to test original behavior, exit nonzero on any drift",
+    )
     args = parser.parse_args()
     command = [
         str(args.exe.resolve()),
         "--serve",
-        "--attention-order",
-        "whole",
+        *([] if args.default_control else ["--attention-order", "whole"]),
         "--model",
         str(args.weights / "INT4"),
         "--dflash-model",
@@ -158,8 +168,9 @@ def main():
             with Worker(command, report) as worker:
                 info = report["info"].split()
                 check(
-                    "attention_order=whole" in info and "drafter=dflash2" in info,
-                    "expected whole-order attention with DFlash-2",
+                    ("attention_order=whole" in info) == (not args.default_control)
+                    and "drafter=dflash2" in info,
+                    "unexpected attention order or missing DFlash-2",
                 )
                 if args.loop_adapter:
                     check(
@@ -172,10 +183,13 @@ def main():
                     check("passes=2" not in info, "unexpected loop adapter")
                 exercise(worker, report)
             check(worker.process.returncode == 0, "unclean worker exit")
-            report["passed"] = True
+            check(len(report["runs"]) == 34 and len(report["pairs"]) == 17, "incomplete comparison")
+            report["passed"] = not report.get("failures")
         finally:
             json.dump(report, dst, indent=2, allow_nan=False)
             dst.write("\n")
+    if not report["passed"]:
+        raise SystemExit("\n".join(report["failures"]))
     print(f"{len(report['pairs'])} matching pairs, {len(report['runs'])} requests")
 
 

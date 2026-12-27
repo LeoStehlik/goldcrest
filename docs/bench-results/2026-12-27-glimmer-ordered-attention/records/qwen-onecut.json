@@ -1,0 +1,172 @@
+{
+  "onecut-on-0": {
+    "worker": "d71f9a5952a5189046d24ea5f4d9a9212bd3afaa38c2c4d2a670e1020f18702d",
+    "knobs": {"--max-context": "16384","--spec": "3","--prompt-cache": "3","--turn-token": "-1","--suffix-draft": "0","--expert-cache": "auto","--prefill": "4096","--kv": "int8"},
+    "mtp": false,
+    "records": [
+      {
+        "key": "pinned",
+        "inputs": 4097,
+        "in_sha": "0995e1adc507c0b47c9a17834ce78780336b3629235bdfff3a2c0a3715f6b57b",
+        "limit": 48,
+        "reused": 0,
+        "generated": 48,
+        "out_sha": "04b318958d9c54d2f67662a61b3b8d84d6124bbc667b7d125cd905d007983eb6",
+        "prefill_ms": 2314.8,
+        "decode_ms": 1044.8,
+        "summary": ["length","0","0","0","0","0","0","0","0.0","4097","0"],
+        "dump": 0,
+        "score_sha": "14a78c0eb07a7d02408057b8a5fd034cd499fec3a1df924f379152c81d8ddb32",
+        "score_count": 248320,
+        "top_id": 1596,
+        "first_matches": true,
+        "first_id": 1596,
+        "first_two": [1596,760],
+        "margin": 0.16195106506347656,
+        "numeric": null,
+        "first_digit_8_minus_4": 1.5875301361083984
+      }
+    ],
+    "pin": 0,
+    "cache_short_prefix": "0",
+    "batch_counts": [4096],
+    "parts": [[4096,"batched"]],
+    "checkpoints": 0
+  },
+  "onecut-on-4081": {
+    "worker": "d71f9a5952a5189046d24ea5f4d9a9212bd3afaa38c2c4d2a670e1020f18702d",
+    "knobs": {"--max-context": "16384","--spec": "3","--prompt-cache": "3","--turn-token": "-1","--suffix-draft": "0","--expert-cache": "auto","--prefill": "4096","--kv": "int8"},
+    "mtp": false,
+    "records": [
+      {
+        "key": "pinned",
+        "inputs": 4097,
+        "in_sha": "0995e1adc507c0b47c9a17834ce78780336b3629235bdfff3a2c0a3715f6b57b",
+        "limit": 48,
+        "reused": 0,
+        "generated": 3,
+        "out_sha": "8074c2707418ff9e22e66e992609892216b33a22fb100735a1ec473d1316bebe",
+        "prefill_ms": 2551.3,
+        "decode_ms": 65.4,
+        "summary": ["stop","0","0","0","0","0","0","0","0.0","4097","0"],
+        "dump": 0,
+        "score_sha": "aa201009918416bfd45b9c586d1b89ff12458d9753dc748fdb4eb202a842c689",
+        "score_count": 248320,
+        "top_id": 19,
+        "first_matches": true,
+        "first_id": 19,
+        "first_two": [19,23],
+        "margin": 0.4333972930908203,
+        "numeric": "47",
+        "first_digit_8_minus_4": -0.4333972930908203
+      }
+    ],
+    "pin": 4081,
+    "cache_short_prefix": "0",
+    "batch_counts": [4081],
+    "parts": [[4081,"batched"],[15,"windows"]],
+    "checkpoints": 1
+  },
+  "onecut-on-4080": {
+    "worker": "d71f9a5952a5189046d24ea5f4d9a9212bd3afaa38c2c4d2a670e1020f18702d",
+    "knobs": {"--max-context": "16384","--spec": "3","--prompt-cache": "3","--turn-token": "-1","--suffix-draft": "0","--expert-cache": "auto","--prefill": "4096","--kv": "int8"},
+    "mtp": false,
+    "records": [
+      {
+        "key": "pinned",
+        "inputs": 4097,
+        "in_sha": "0995e1adc507c0b47c9a17834ce78780336b3629235bdfff3a2c0a3715f6b57b",
+        "limit": 48,
+        "reused": 0,
+        "generated": 3,
+        "out_sha": "231e5fc0317d13146fff1865b3cb0955bc471fd30a6b98807a5fec8436b5480a",
+        "prefill_ms": 2705.4,
+        "decode_ms": 65.1,
+        "summary": ["stop","0","0","0","0","0","0","0","0.0","4097","0"],
+        "dump": 0,
+        "score_sha": "af5af9c505d721fa17bccdf605acb0fd56cfbe3be3b93f16234065d14b9f5d4f",
+        "score_count": 248320,
+        "top_id": 23,
+        "first_matches": true,
+        "first_id": 23,
+        "first_two": [23,332],
+        "margin": 1.2426681518554688,
+        "numeric": "86",
+        "first_digit_8_minus_4": 2.3375511169433594
+      }
+    ],
+    "pin": 4080,
+    "cache_short_prefix": "0",
+    "batch_counts": [4080],
+    "parts": [[4080,"batched"],[16,"windows"]],
+    "checkpoints": 1
+  },
+  "onecut-off-4081": {
+    "worker": "d71f9a5952a5189046d24ea5f4d9a9212bd3afaa38c2c4d2a670e1020f18702d",
+    "knobs": {"--max-context": "16384","--spec": "3","--prompt-cache": "3","--short-read": "0","--turn-token": "-1","--suffix-draft": "0","--expert-cache": "auto","--prefill": "4096","--kv": "int8"},
+    "mtp": false,
+    "records": [
+      {
+        "key": "pinned",
+        "inputs": 4097,
+        "in_sha": "0995e1adc507c0b47c9a17834ce78780336b3629235bdfff3a2c0a3715f6b57b",
+        "limit": 48,
+        "reused": 0,
+        "generated": 3,
+        "out_sha": "231e5fc0317d13146fff1865b3cb0955bc471fd30a6b98807a5fec8436b5480a",
+        "prefill_ms": 2598.3,
+        "decode_ms": 66.5,
+        "summary": ["stop","0","0","0","0","0","0","0","0.0","4097","0"],
+        "dump": 0,
+        "score_sha": "56218bb9deb7e6a7c0f8c60abe607e139140099ba05e05d979312abc43035149",
+        "score_count": 248320,
+        "top_id": 23,
+        "first_matches": true,
+        "first_id": 23,
+        "first_two": [23,19],
+        "margin": 1.6490898132324219,
+        "numeric": "86",
+        "first_digit_8_minus_4": 1.6490898132324219
+      }
+    ],
+    "pin": 4081,
+    "cache_short_prefix": "0",
+    "batch_counts": [4081,15],
+    "parts": [[4081,"batched"],[15,"batched"]],
+    "checkpoints": 1
+  },
+  "onecut-off-4080": {
+    "worker": "d71f9a5952a5189046d24ea5f4d9a9212bd3afaa38c2c4d2a670e1020f18702d",
+    "knobs": {"--max-context": "16384","--spec": "3","--prompt-cache": "3","--short-read": "0","--turn-token": "-1","--suffix-draft": "0","--expert-cache": "auto","--prefill": "4096","--kv": "int8"},
+    "mtp": false,
+    "records": [
+      {
+        "key": "pinned",
+        "inputs": 4097,
+        "in_sha": "0995e1adc507c0b47c9a17834ce78780336b3629235bdfff3a2c0a3715f6b57b",
+        "limit": 48,
+        "reused": 0,
+        "generated": 3,
+        "out_sha": "231e5fc0317d13146fff1865b3cb0955bc471fd30a6b98807a5fec8436b5480a",
+        "prefill_ms": 2607.5,
+        "decode_ms": 65.3,
+        "summary": ["stop","0","0","0","0","0","0","0","0.0","4097","0"],
+        "dump": 0,
+        "score_sha": "c039dd1c711ee68e64bd568b0910aa1f96f1a7a7764b996d19461340001c108b",
+        "score_count": 248320,
+        "top_id": 23,
+        "first_matches": true,
+        "first_id": 23,
+        "first_two": [23,760],
+        "margin": 0.5068435668945312,
+        "numeric": "86",
+        "first_digit_8_minus_4": 1.5009231567382812
+      }
+    ],
+    "pin": 4080,
+    "cache_short_prefix": "0",
+    "batch_counts": [4080,16],
+    "parts": [[4080,"batched"],[16,"batched"]],
+    "checkpoints": 1
+  }
+}

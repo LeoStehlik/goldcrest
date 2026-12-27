@@ -101,8 +101,12 @@ def runtime(args, revision, dest):
                     default_passes=1, default_adapter=None, pass_two=[18, 34],
                     dflash_taps=[1, 13, 41, 53, 65], kv_dtype="int4_global_f16_window")
     if args.ordered:
+        tree = subprocess.check_output(
+            ["git", "rev-parse", revision + ":engine/src/muse_glimmer"], cwd=ROOT, text=True).strip()
+        check.require(tree == check.ORDER_TREE, "worker sources differ from the measured build")
         identity.update(attention_order={"default": "auto", "experiment": "whole"},
-                        adapter_source=check.ADAPTER_SOURCE)
+                        adapter_source=check.ADAPTER_SOURCE, engine_source=check.ORDER_SOURCE,
+                        glimmer_tree=tree)
     (dest / "BUILD.json").write_text(json.dumps(identity, indent=2) + "\n")
     manifest(dest)
     check.check_workers(dest, ordered=args.ordered)
@@ -186,6 +190,9 @@ def main():
                        check=True)
         subprocess.run([sys.executable, "-ISB", dest / "docs/glimmer-t2/serving-audit.py"], check=True)
         subprocess.run([sys.executable, "-ISB", dest / "tools/tiercel/glimmer_t2_boundary.py"], check=True)
+        if args.ordered:
+            subprocess.run([sys.executable, "-ISB", dest / check.ORDER_DATA / "audit.py"],
+                           check=True)
         bundle(dest, args.out)
         if args.adapter:
             bundle(adapter, args.out)

@@ -68,6 +68,16 @@ class Comparison(unittest.TestCase):
             with self.subTest(**delta), self.assertRaises(RuntimeError):
                 order.compare(self.control, dict(self.test, **delta), 770)
 
+    def test_default_control_collects_all_failures(self):
+        report = {}
+        order.record_pair(report, self.control, dict(self.test, sha256="wrong"), 770)
+        order.record_pair(report, self.control, self.test, 0)
+        order.record_pair(report, self.control, self.test, 770)
+        self.assertEqual(len(report["failures"]), 2)
+        self.assertIn("sha256", report["failures"][0])
+        self.assertIn("split", report["failures"][1])
+        self.assertEqual(report["pairs"], [["control", "warm"]] * 3)
+
     def test_reference_must_be_uncached(self):
         with self.assertRaises(RuntimeError):
             order.compare(self.test, self.test, 770)

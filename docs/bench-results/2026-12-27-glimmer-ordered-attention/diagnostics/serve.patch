@@ -1,0 +1,18 @@
+--- a/bench.py
++++ b/bench.py
+@@ -45,6 +45,7 @@
+             [
+                 str(Path(exe).resolve()),
+                 "--serve",
++                *(["--attention-order","whole"] if os.environ.get("ORDER")=="whole" else []),
+                 "--model",
+                 str(models / "INT4"),
+                 "--ctx",
+@@ -71,6 +72,7 @@
+         try:
+             info = p.stdout.readline().strip()
+             assert "drafter=dflash2" in info and "prompt_lookup=0" in info, info
++            assert ("attention_order=whole" in info)==(os.environ.get("ORDER")=="whole"),info
+             if loop:
+                 assert (
+                     "passes=2 visits=68" in info and "loop_sha256=" + checksum(adapter) in info

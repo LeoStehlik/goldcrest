@@ -1,0 +1,1200 @@
+{
+  "candidate-A": {
+    "mode": "whole",
+    "binary": "34dba660fe8b8037d4fac5b4db5676c0d0bfa908e4428cdb89d0d1ae47a16f2f",
+    "visits": 68,
+    "initial": {"MemAvailable": 90734,"SwapFree": 7140,"amdgpu_mC": 65000,"k10temp_mC": 79000},
+    "runs": [
+      {
+        "label": "258-512",
+        "samples": [
+          {
+            "name": "generation",
+            "inputs": 258,
+            "prompt_sha256": "4c670ea49647b49ebed54d0a066a077be0e471a56d1cd4381ecca89be779dad5",
+            "tokens": 513,
+            "sha256": "f47a19554f67e9a99acc3fb4ea11ed94eadd63db65f989ae1f25b76ba3343ea7",
+            "prefill_ms": 698.052,
+            "decode_ms": 7652.547,
+            "finish": "length",
+            "accepted": 440,
+            "offered": 943,
+            "reused": 0,
+            "fresh": 258,
+            "wall_ms": 8350.655,
+            "vitals": {"MemAvailable": 72292,"SwapFree": 7140,"amdgpu_mC": 75000,"k10temp_mC": 76625,"gtt": 51942477824,"VmHWM": 14399108,"VmRSS": 276960}
+          },
+          {
+            "name": "return",
+            "inputs": 787,
+            "prompt_sha256": "dbb433c85c24519bac93bba2a093dd8d60a9f522c52ed58696b14ddfda13bf09",
+            "tokens": 8,
+            "sha256": "3bba54054af2a6c51817fe8e6d43f07ad506668ca6b4e2328953d7327a5fddeb",
+            "prefill_ms": 103.571,
+            "decode_ms": 204.675,
+            "finish": "length",
+            "accepted": 6,
+            "offered": 11,
+            "reused": 770,
+            "fresh": 17,
+            "wall_ms": 308.354,
+            "vitals": {"MemAvailable": 72292,"SwapFree": 7140,"amdgpu_mC": 77000,"k10temp_mC": 77000,"gtt": 51942477824,"VmHWM": 14399108,"VmRSS": 276960}
+          },
+          {
+            "name": "cold",
+            "inputs": 787,
+            "prompt_sha256": "dbb433c85c24519bac93bba2a093dd8d60a9f522c52ed58696b14ddfda13bf09",
+            "tokens": 8,
+            "sha256": "3bba54054af2a6c51817fe8e6d43f07ad506668ca6b4e2328953d7327a5fddeb",
+            "prefill_ms": 1651.941,
+            "decode_ms": 205.415,
+            "finish": "length",
+            "accepted": 6,
+            "offered": 11,
+            "reused": 0,
+            "fresh": 787,
+            "wall_ms": 1857.476,
+            "vitals": {"MemAvailable": 72315,"SwapFree": 7140,"amdgpu_mC": 77000,"k10temp_mC": 79125,"gtt": 51942477824,"VmHWM": 14399108,"VmRSS": 276960}
+          }
+        ],
+        "equal": true
+      },
+      {
+        "label": "258-64",
+        "samples": [
+          {
+            "name": "generation",
+            "inputs": 258,
+            "prompt_sha256": "4c670ea49647b49ebed54d0a066a077be0e471a56d1cd4381ecca89be779dad5",
+            "tokens": 65,
+            "sha256": "df8176716e6e8222c4c7b334021cbef3015ecdd7c86e577c07cf40ce42561db2",
+            "prefill_ms": 696.335,
+            "decode_ms": 545.696,
+            "finish": "length",
+            "accepted": 60,
+            "offered": 71,
+            "reused": 0,
+            "fresh": 258,
+            "wall_ms": 1242.112,
+            "vitals": {"MemAvailable": 72327,"SwapFree": 7140,"amdgpu_mC": 74000,"k10temp_mC": 79375,"gtt": 51942477824,"VmHWM": 14399108,"VmRSS": 276960}
+          },
+          {
+            "name": "return",
+            "inputs": 339,
+            "prompt_sha256": "78eb55611dddaa293e940b42f8c043a8ae5279dd9b55445e523f49ad745a8f65",
+            "tokens": 8,
+            "sha256": "3bba54054af2a6c51817fe8e6d43f07ad506668ca6b4e2328953d7327a5fddeb",
+            "prefill_ms": 102.119,
+            "decode_ms": 202.961,
+            "finish": "length",
+            "accepted": 6,
+            "offered": 8,
+            "reused": 322,
+            "fresh": 17,
+            "wall_ms": 305.162,
+            "vitals": {"MemAvailable": 72337,"SwapFree": 7140,"amdgpu_mC": 77000,"k10temp_mC": 79250,"gtt": 51942477824,"VmHWM": 14399108,"VmRSS": 276960}
+          },
+          {
+            "name": "cold",
+            "inputs": 339,
+            "prompt_sha256": "78eb55611dddaa293e940b42f8c043a8ae5279dd9b55445e523f49ad745a8f65",
+            "tokens": 8,
+            "sha256": "3bba54054af2a6c51817fe8e6d43f07ad506668ca6b4e2328953d7327a5fddeb",
+            "prefill_ms": 721.085,
+            "decode_ms": 203.65,
+            "finish": "length",
+            "accepted": 6,
+            "offered": 8,
+            "reused": 0,
+            "fresh": 339,
+            "wall_ms": 924.815,
+            "vitals": {"MemAvailable": 72338,"SwapFree": 7140,"amdgpu_mC": 77000,"k10temp_mC": 79750,"gtt": 51942477824,"VmHWM": 14399108,"VmRSS": 276960}
+          }
+        ],
+        "equal": true
+      }
+    ],
+    "info": "INFO engine=strata-muse-glimmer arch=muse_glimmer backend=hip model=muse-glimmer-1.5-30b layers=52 vocab=202048 parallel=1 batch_slots=0 kv_dtype=int4_global_f16_window chunk=2048 passes=2 visits=68 loop_sha256=1e30a760d3b4937a623d75713c6cdb13f6b8e2b89d411e03d21c69abf12ea411 drafter=dflash2 attention_order=whole prompt_lookup=0 images=0 weight_bytes=16246360064 state_bytes=1159725056 conversation_cache_mib=4096 conversation_cache_slots=4 gdsf=1",
+    "ready": {"MemAvailable": 72177,"SwapFree": 7140,"amdgpu_mC": 76000,"k10temp_mC": 77500,"gtt": 51942457344,"VmHWM": 14399108,"VmRSS": 243832},
+    "clean": true
+  },
+  "candidate-B": {
+    "mode": "whole",
+    "binary": "34dba660fe8b8037d4fac5b4db5676c0d0bfa908e4428cdb89d0d1ae47a16f2f",
+    "visits": 68,
+    "initial": {"MemAvailable": 90700,"SwapFree": 7140,"amdgpu_mC": 65000,"k10temp_mC": 79375},
+    "runs": [
+      {
+        "label": "258-512",
+        "samples": [
+          {
+            "name": "generation",
+            "inputs": 258,
+            "prompt_sha256": "4c670ea49647b49ebed54d0a066a077be0e471a56d1cd4381ecca89be779dad5",
+            "tokens": 513,
+            "sha256": "f47a19554f67e9a99acc3fb4ea11ed94eadd63db65f989ae1f25b76ba3343ea7",
+            "prefill_ms": 698.496,
+            "decode_ms": 7654.189,
+            "finish": "length",
+            "accepted": 440,
+            "offered": 943,
+            "reused": 0,
+            "fresh": 258,
+            "wall_ms": 8352.74,
+            "vitals": {"MemAvailable": 72181,"SwapFree": 7140,"amdgpu_mC": 75000,"k10temp_mC": 76750,"gtt": 51942477824,"VmHWM": 14399564,"VmRSS": 276920}
+          },
+          {
+            "name": "return",
+            "inputs": 787,
+            "prompt_sha256": "dbb433c85c24519bac93bba2a093dd8d60a9f522c52ed58696b14ddfda13bf09",
+            "tokens": 8,
+            "sha256": "3bba54054af2a6c51817fe8e6d43f07ad506668ca6b4e2328953d7327a5fddeb",
+            "prefill_ms": 103.605,
+            "decode_ms": 204.436,
+            "finish": "length",
+            "accepted": 6,
+            "offered": 11,
+            "reused": 770,
+            "fresh": 17,
+            "wall_ms": 308.137,
+            "vitals": {"MemAvailable": 72181,"SwapFree": 7140,"amdgpu_mC": 76000,"k10temp_mC": 77125,"gtt": 51942477824,"VmHWM": 14399564,"VmRSS": 276920}
+          },
+          {
+            "name": "cold",
+            "inputs": 787,
+            "prompt_sha256": "dbb433c85c24519bac93bba2a093dd8d60a9f522c52ed58696b14ddfda13bf09",
+            "tokens": 8,
+            "sha256": "3bba54054af2a6c51817fe8e6d43f07ad506668ca6b4e2328953d7327a5fddeb",
+            "prefill_ms": 1653.969,
+            "decode_ms": 207.378,
+            "finish": "length",
+            "accepted": 6,
+            "offered": 11,
+            "reused": 0,
+            "fresh": 787,
+            "wall_ms": 1861.495,
+            "vitals": {"MemAvailable": 72140,"SwapFree": 7140,"amdgpu_mC": 77000,"k10temp_mC": 79000,"gtt": 51942477824,"VmHWM": 14399564,"VmRSS": 276920}
+          }
+        ],
+        "equal": true
+      }
+    ],
+    "info": "INFO engine=strata-muse-glimmer arch=muse_glimmer backend=hip model=muse-glimmer-1.5-30b layers=52 vocab=202048 parallel=1 batch_slots=0 kv_dtype=int4_global_f16_window chunk=2048 passes=2 visits=68 loop_sha256=1e30a760d3b4937a623d75713c6cdb13f6b8e2b89d411e03d21c69abf12ea411 drafter=dflash2 attention_order=whole prompt_lookup=0 images=0 weight_bytes=16246360064 state_bytes=1159725056 conversation_cache_mib=4096 conversation_cache_slots=4 gdsf=1",
+    "ready": {"MemAvailable": 72131,"SwapFree": 7140,"amdgpu_mC": 75000,"k10temp_mC": 78000,"gtt": 51942457344,"VmHWM": 14399564,"VmRSS": 243792},
+    "clean": true
+  },
+  "candidate-C": {
+    "mode": "whole",
+    "binary": "34dba660fe8b8037d4fac5b4db5676c0d0bfa908e4428cdb89d0d1ae47a16f2f",
+    "visits": 68,
+    "initial": {"MemAvailable": 90768,"SwapFree": 7140,"amdgpu_mC": 65000,"k10temp_mC": 78500},
+    "runs": [
+      {
+        "label": "258-512",
+        "samples": [
+          {
+            "name": "generation",
+            "inputs": 258,
+            "prompt_sha256": "4c670ea49647b49ebed54d0a066a077be0e471a56d1cd4381ecca89be779dad5",
+            "tokens": 513,
+            "sha256": "f47a19554f67e9a99acc3fb4ea11ed94eadd63db65f989ae1f25b76ba3343ea7",
+            "prefill_ms": 699.233,
+            "decode_ms": 7658.921,
+            "finish": "length",
+            "accepted": 440,
+            "offered": 943,
+            "reused": 0,
+            "fresh": 258,
+            "wall_ms": 8358.231,
+            "vitals": {"MemAvailable": 72104,"SwapFree": 7140,"amdgpu_mC": 75000,"k10temp_mC": 76375,"gtt": 51942477824,"VmHWM": 14398984,"VmRSS": 276976}
+          },
+          {
+            "name": "return",
+            "inputs": 787,
+            "prompt_sha256": "dbb433c85c24519bac93bba2a093dd8d60a9f522c52ed58696b14ddfda13bf09",
+            "tokens": 8,
+            "sha256": "3bba54054af2a6c51817fe8e6d43f07ad506668ca6b4e2328953d7327a5fddeb",
+            "prefill_ms": 103.772,
+            "decode_ms": 204.886,
+            "finish": "length",
+            "accepted": 6,
+            "offered": 11,
+            "reused": 770,
+            "fresh": 17,
+            "wall_ms": 308.753,
+            "vitals": {"MemAvailable": 72104,"SwapFree": 7140,"amdgpu_mC": 76000,"k10temp_mC": 76750,"gtt": 51942477824,"VmHWM": 14398984,"VmRSS": 276976}
+          },
+          {
+            "name": "cold",
+            "inputs": 787,
+            "prompt_sha256": "dbb433c85c24519bac93bba2a093dd8d60a9f522c52ed58696b14ddfda13bf09",
+            "tokens": 8,
+            "sha256": "3bba54054af2a6c51817fe8e6d43f07ad506668ca6b4e2328953d7327a5fddeb",
+            "prefill_ms": 1654.117,
+            "decode_ms": 205.519,
+            "finish": "length",
+            "accepted": 6,
+            "offered": 11,
+            "reused": 0,
+            "fresh": 787,
+            "wall_ms": 1859.742,
+            "vitals": {"MemAvailable": 72123,"SwapFree": 7140,"amdgpu_mC": 76000,"k10temp_mC": 78750,"gtt": 51942477824,"VmHWM": 14398984,"VmRSS": 276976}
+          }
+        ],
+        "equal": true
+      }
+    ],
+    "info": "INFO engine=strata-muse-glimmer arch=muse_glimmer backend=hip model=muse-glimmer-1.5-30b layers=52 vocab=202048 parallel=1 batch_slots=0 kv_dtype=int4_global_f16_window chunk=2048 passes=2 visits=68 loop_sha256=1e30a760d3b4937a623d75713c6cdb13f6b8e2b89d411e03d21c69abf12ea411 drafter=dflash2 attention_order=whole prompt_lookup=0 images=0 weight_bytes=16246360064 state_bytes=1159725056 conversation_cache_mib=4096 conversation_cache_slots=4 gdsf=1",
+    "ready": {"MemAvailable": 72176,"SwapFree": 7140,"amdgpu_mC": 75000,"k10temp_mC": 78000,"gtt": 51942457344,"VmHWM": 14398984,"VmRSS": 243852},
+    "clean": true
+  },
+  "default-A": {
+    "mode": "auto",
+    "binary": "34dba660fe8b8037d4fac5b4db5676c0d0bfa908e4428cdb89d0d1ae47a16f2f",
+    "visits": 68,
+    "initial": {"MemAvailable": 90688,"SwapFree": 7140,"amdgpu_mC": 65000,"k10temp_mC": 78250},
+    "runs": [
+      {
+        "label": "258-512",
+        "samples": [
+          {
+            "name": "generation",
+            "inputs": 258,
+            "prompt_sha256": "4c670ea49647b49ebed54d0a066a077be0e471a56d1cd4381ecca89be779dad5",
+            "tokens": 513,
+            "sha256": "f74a33f2a6a34f4ce0945b291c6712fecc124841c2107a9ced1ae0c0ce500ff6",
+            "prefill_ms": 698.132,
+            "decode_ms": 7578.161,
+            "finish": "length",
+            "accepted": 439,
+            "offered": 895,
+            "reused": 0,
+            "fresh": 258,
+            "wall_ms": 8276.358,
+            "vitals": {"MemAvailable": 72183,"SwapFree": 7140,"amdgpu_mC": 75000,"k10temp_mC": 76625,"gtt": 51942477824,"VmHWM": 14399268,"VmRSS": 276916}
+          },
+          {
+            "name": "return",
+            "inputs": 787,
+            "prompt_sha256": "1da6ceb387203545f52b107dc78786855c360ef51491c3e90917aeb020a37c85",
+            "tokens": 8,
+            "sha256": "3bba54054af2a6c51817fe8e6d43f07ad506668ca6b4e2328953d7327a5fddeb",
+            "prefill_ms": 103.509,
+            "decode_ms": 203.672,
+            "finish": "length",
+            "accepted": 6,
+            "offered": 11,
+            "reused": 770,
+            "fresh": 17,
+            "wall_ms": 307.273,
+            "vitals": {"MemAvailable": 72195,"SwapFree": 7140,"amdgpu_mC": 76000,"k10temp_mC": 77000,"gtt": 51942477824,"VmHWM": 14399268,"VmRSS": 276916}
+          },
+          {
+            "name": "cold",
+            "inputs": 787,
+            "prompt_sha256": "1da6ceb387203545f52b107dc78786855c360ef51491c3e90917aeb020a37c85",
+            "tokens": 8,
+            "sha256": "c751ca43177deb1cceb2a6eafbcd7f94aa676f39ea657f833a7e8d40c2f80405",
+            "prefill_ms": 1654.277,
+            "decode_ms": 104.633,
+            "finish": "length",
+            "accepted": 6,
+            "offered": 7,
+            "reused": 0,
+            "fresh": 787,
+            "wall_ms": 1759.014,
+            "vitals": {"MemAvailable": 72214,"SwapFree": 7140,"amdgpu_mC": 75000,"k10temp_mC": 79125,"gtt": 51942477824,"VmHWM": 14399268,"VmRSS": 276916}
+          }
+        ],
+        "equal": false
+      },
+      {
+        "label": "258-64",
+        "samples": [
+          {
+            "name": "generation",
+            "inputs": 258,
+            "prompt_sha256": "4c670ea49647b49ebed54d0a066a077be0e471a56d1cd4381ecca89be779dad5",
+            "tokens": 65,
+            "sha256": "df8176716e6e8222c4c7b334021cbef3015ecdd7c86e577c07cf40ce42561db2",
+            "prefill_ms": 696.831,
+            "decode_ms": 544.793,
+            "finish": "length",
+            "accepted": 60,
+            "offered": 71,
+            "reused": 0,
+            "fresh": 258,
+            "wall_ms": 1241.726,
+            "vitals": {"MemAvailable": 72222,"SwapFree": 7140,"amdgpu_mC": 74000,"k10temp_mC": 79125,"gtt": 51942477824,"VmHWM": 14399268,"VmRSS": 276916}
+          },
+          {
+            "name": "return",
+            "inputs": 339,
+            "prompt_sha256": "78eb55611dddaa293e940b42f8c043a8ae5279dd9b55445e523f49ad745a8f65",
+            "tokens": 8,
+            "sha256": "3bba54054af2a6c51817fe8e6d43f07ad506668ca6b4e2328953d7327a5fddeb",
+            "prefill_ms": 101.922,
+            "decode_ms": 104.0,
+            "finish": "length",
+            "accepted": 6,
+            "offered": 7,
+            "reused": 322,
+            "fresh": 17,
+            "wall_ms": 206.0,
+            "vitals": {"MemAvailable": 72223,"SwapFree": 7140,"amdgpu_mC": 75000,"k10temp_mC": 79000,"gtt": 51942477824,"VmHWM": 14399268,"VmRSS": 276916}
+          },
+          {
+            "name": "cold",
+            "inputs": 339,
+            "prompt_sha256": "78eb55611dddaa293e940b42f8c043a8ae5279dd9b55445e523f49ad745a8f65",
+            "tokens": 8,
+            "sha256": "3bba54054af2a6c51817fe8e6d43f07ad506668ca6b4e2328953d7327a5fddeb",
+            "prefill_ms": 719.979,
+            "decode_ms": 203.139,
+            "finish": "length",
+            "accepted": 6,
+            "offered": 8,
+            "reused": 0,
+            "fresh": 339,
+            "wall_ms": 923.212,
+            "vitals": {"MemAvailable": 72238,"SwapFree": 7140,"amdgpu_mC": 77000,"k10temp_mC": 79500,"gtt": 51942477824,"VmHWM": 14399268,"VmRSS": 276916}
+          }
+        ],
+        "equal": true
+      }
+    ],
+    "info": "INFO engine=strata-muse-glimmer arch=muse_glimmer backend=hip model=muse-glimmer-1.5-30b layers=52 vocab=202048 parallel=1 batch_slots=0 kv_dtype=int4_global_f16_window chunk=2048 passes=2 visits=68 loop_sha256=1e30a760d3b4937a623d75713c6cdb13f6b8e2b89d411e03d21c69abf12ea411 drafter=dflash2 attention_order=auto prompt_lookup=0 images=0 weight_bytes=16246360064 state_bytes=1159725056 conversation_cache_mib=4096 conversation_cache_slots=4 gdsf=1",
+    "ready": {"MemAvailable": 72073,"SwapFree": 7140,"amdgpu_mC": 77000,"k10temp_mC": 77125,"gtt": 51942457344,"VmHWM": 14399268,"VmRSS": 243788},
+    "clean": true
+  },
+  "range-A": {
+    "mode": "auto",
+    "binary": "34dba660fe8b8037d4fac5b4db5676c0d0bfa908e4428cdb89d0d1ae47a16f2f",
+    "visits": 68,
+    "initial": {"MemAvailable": 90707,"SwapFree": 7140,"amdgpu_mC": 65000,"k10temp_mC": 78875},
+    "runs": [
+      {
+        "label": "8192-64",
+        "samples": [
+          {
+            "name": "generation",
+            "inputs": 8192,
+            "prompt_sha256": "30209f6125e4a13b39cc9c506157fac2dcccfe3099150892e320d67e7576bcbc",
+            "tokens": 65,
+            "sha256": "d9d1e79616138f8bd43df7eb62cf7d1a0c23f31d0b96e84d86f387b48393657f",
+            "prefill_ms": 16096.026,
+            "decode_ms": 2210.808,
+            "finish": "length",
+            "accepted": 44,
+            "offered": 209,
+            "reused": 0,
+            "fresh": 8192,
+            "wall_ms": 18307.249,
+            "vitals": {"MemAvailable": 72130,"SwapFree": 7140,"amdgpu_mC": 76000,"k10temp_mC": 78000,"gtt": 51942477824,"VmHWM": 14399408,"VmRSS": 455732}
+          },
+          {
+            "name": "return",
+            "inputs": 8273,
+            "prompt_sha256": "0500bde8e0abd00866501e7d3ea6c4135bc3d4a3a0e0e235197d3740c94cac60",
+            "tokens": 8,
+            "sha256": "ba7929381ff30d7c5d07edd5f77a9f738441672f3ffe97f7f5f32861c011e668",
+            "prefill_ms": 114.509,
+            "decode_ms": 206.368,
+            "finish": "length",
+            "accepted": 6,
+            "offered": 9,
+            "reused": 8256,
+            "fresh": 17,
+            "wall_ms": 321.387,
+            "vitals": {"MemAvailable": 72132,"SwapFree": 7140,"amdgpu_mC": 77000,"k10temp_mC": 78125,"gtt": 51942477824,"VmHWM": 14399408,"VmRSS": 455732}
+          },
+          {
+            "name": "cold",
+            "inputs": 8273,
+            "prompt_sha256": "0500bde8e0abd00866501e7d3ea6c4135bc3d4a3a0e0e235197d3740c94cac60",
+            "tokens": 8,
+            "sha256": "ba7929381ff30d7c5d07edd5f77a9f738441672f3ffe97f7f5f32861c011e668",
+            "prefill_ms": 16333.817,
+            "decode_ms": 207.187,
+            "finish": "length",
+            "accepted": 6,
+            "offered": 9,
+            "reused": 0,
+            "fresh": 8273,
+            "wall_ms": 16541.739,
+            "vitals": {"MemAvailable": 72304,"SwapFree": 7141,"amdgpu_mC": 78000,"k10temp_mC": 80375,"gtt": 51942477824,"VmHWM": 14399408,"VmRSS": 266012}
+          }
+        ],
+        "equal": true
+      },
+      {
+        "label": "anchor",
+        "samples": [
+          {
+            "name": "read",
+            "inputs": 100088,
+            "prompt_sha256": "1c7934071a400347a1d9dd55b1af9f87d37d9fb5b32cf79ced3bd69088a91f81",
+            "tokens": 0,
+            "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "prefill_ms": 236904.929,
+            "decode_ms": 0.018,
+            "finish": "prefill",
+            "accepted": 0,
+            "offered": 0,
+            "reused": 0,
+            "fresh": 100088,
+            "wall_ms": 236910.627,
+            "vitals": {"MemAvailable": 71523,"SwapFree": 7142,"amdgpu_mC": 70000,"k10temp_mC": 81375,"gtt": 51942477824,"VmHWM": 14399408,"VmRSS": 943928}
+          },
+          {
+            "name": "away",
+            "inputs": 6144,
+            "prompt_sha256": "4cdf693385b77597401cdb3cf9f847fc61aeb35fc368a268294a9486236cf827",
+            "tokens": 0,
+            "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "prefill_ms": 11989.339,
+            "decode_ms": 0.002,
+            "finish": "prefill",
+            "accepted": 0,
+            "offered": 0,
+            "reused": 0,
+            "fresh": 6144,
+            "wall_ms": 11989.779,
+            "vitals": {"MemAvailable": 71666,"SwapFree": 7142,"amdgpu_mC": 80000,"k10temp_mC": 81125,"gtt": 51942477824,"VmHWM": 14399408,"VmRSS": 943928}
+          },
+          {
+            "name": "away-return",
+            "inputs": 100089,
+            "prompt_sha256": "faef3b9e7dced892117921239ee130c606657f36461d9e6df445367d8f411730",
+            "tokens": 17,
+            "sha256": "67a78152be0ed6f1f9f43757328aa25724298762c585159a453caefc3ecb0002",
+            "prefill_ms": 111.462,
+            "decode_ms": 916.013,
+            "finish": "eos",
+            "accepted": 8,
+            "offered": 42,
+            "reused": 100088,
+            "fresh": 1,
+            "wall_ms": 1035.375,
+            "vitals": {"MemAvailable": 71671,"SwapFree": 7142,"amdgpu_mC": 75000,"k10temp_mC": 80125,"gtt": 51942477824,"VmHWM": 14399408,"VmRSS": 943928}
+          },
+          {
+            "name": "draft",
+            "inputs": 100089,
+            "prompt_sha256": "faef3b9e7dced892117921239ee130c606657f36461d9e6df445367d8f411730",
+            "tokens": 17,
+            "sha256": "67a78152be0ed6f1f9f43757328aa25724298762c585159a453caefc3ecb0002",
+            "prefill_ms": 111.458,
+            "decode_ms": 909.534,
+            "finish": "eos",
+            "accepted": 8,
+            "offered": 40,
+            "reused": 100088,
+            "fresh": 1,
+            "wall_ms": 1026.342,
+            "vitals": {"MemAvailable": 71672,"SwapFree": 7142,"amdgpu_mC": 77000,"k10temp_mC": 79375,"gtt": 51942477824,"VmHWM": 14399408,"VmRSS": 943928}
+          },
+          {
+            "name": "plain",
+            "inputs": 100089,
+            "prompt_sha256": "faef3b9e7dced892117921239ee130c606657f36461d9e6df445367d8f411730",
+            "tokens": 17,
+            "sha256": "67a78152be0ed6f1f9f43757328aa25724298762c585159a453caefc3ecb0002",
+            "prefill_ms": 111.123,
+            "decode_ms": 1538.441,
+            "finish": "eos",
+            "accepted": 0,
+            "offered": 0,
+            "reused": 100088,
+            "fresh": 1,
+            "wall_ms": 1652.826,
+            "vitals": {"MemAvailable": 71486,"SwapFree": 7142,"amdgpu_mC": 75000,"k10temp_mC": 79875,"gtt": 51942477824,"VmHWM": 14399408,"VmRSS": 943928}
+          },
+          {
+            "name": "draft-2",
+            "inputs": 100089,
+            "prompt_sha256": "faef3b9e7dced892117921239ee130c606657f36461d9e6df445367d8f411730",
+            "tokens": 17,
+            "sha256": "67a78152be0ed6f1f9f43757328aa25724298762c585159a453caefc3ecb0002",
+            "prefill_ms": 113.835,
+            "decode_ms": 923.773,
+            "finish": "eos",
+            "accepted": 8,
+            "offered": 40,
+            "reused": 100088,
+            "fresh": 1,
+            "wall_ms": 1042.49,
+            "vitals": {"MemAvailable": 71299,"SwapFree": 7142,"amdgpu_mC": 74000,"k10temp_mC": 79125,"gtt": 51942477824,"VmHWM": 14399408,"VmRSS": 943928}
+          }
+        ]
+      }
+    ],
+    "info": "INFO engine=strata-muse-glimmer arch=muse_glimmer backend=hip model=muse-glimmer-1.5-30b layers=52 vocab=202048 parallel=1 batch_slots=0 kv_dtype=int4_global_f16_window chunk=2048 passes=2 visits=68 loop_sha256=1e30a760d3b4937a623d75713c6cdb13f6b8e2b89d411e03d21c69abf12ea411 drafter=dflash2 attention_order=auto prompt_lookup=0 images=0 weight_bytes=16246360064 state_bytes=1159725056 conversation_cache_mib=4096 conversation_cache_slots=4 gdsf=1",
+    "ready": {"MemAvailable": 72115,"SwapFree": 7140,"amdgpu_mC": 74000,"k10temp_mC": 78125,"gtt": 51942457344,"VmHWM": 14399408,"VmRSS": 243884},
+    "clean": true
+  },
+  "range-B": {
+    "mode": "whole",
+    "binary": "34dba660fe8b8037d4fac5b4db5676c0d0bfa908e4428cdb89d0d1ae47a16f2f",
+    "visits": 68,
+    "initial": {"MemAvailable": 90393,"SwapFree": 7142,"amdgpu_mC": 67000,"k10temp_mC": 79500},
+    "runs": [
+      {
+        "label": "8192-64",
+        "samples": [
+          {
+            "name": "generation",
+            "inputs": 8192,
+            "prompt_sha256": "30209f6125e4a13b39cc9c506157fac2dcccfe3099150892e320d67e7576bcbc",
+            "tokens": 65,
+            "sha256": "ab89d761c67647b02c7a152090632254b56b20b9b47cc56d780af88dd2014536",
+            "prefill_ms": 16146.503,
+            "decode_ms": 1950.423,
+            "finish": "length",
+            "accepted": 47,
+            "offered": 186,
+            "reused": 0,
+            "fresh": 8192,
+            "wall_ms": 18097.259,
+            "vitals": {"MemAvailable": 71983,"SwapFree": 7142,"amdgpu_mC": 77000,"k10temp_mC": 78750,"gtt": 51942477824,"VmHWM": 14398400,"VmRSS": 455620}
+          },
+          {
+            "name": "return",
+            "inputs": 8273,
+            "prompt_sha256": "f96f1c4ad956c4c17253b86cdbf0bd3b754633cdeb56e287effb595e20dbb446",
+            "tokens": 8,
+            "sha256": "ba7929381ff30d7c5d07edd5f77a9f738441672f3ffe97f7f5f32861c011e668",
+            "prefill_ms": 114.515,
+            "decode_ms": 210.134,
+            "finish": "length",
+            "accepted": 6,
+            "offered": 9,
+            "reused": 8256,
+            "fresh": 17,
+            "wall_ms": 325.151,
+            "vitals": {"MemAvailable": 72037,"SwapFree": 7142,"amdgpu_mC": 79000,"k10temp_mC": 78875,"gtt": 51942477824,"VmHWM": 14398400,"VmRSS": 455620}
+          },
+          {
+            "name": "cold",
+            "inputs": 8273,
+            "prompt_sha256": "f96f1c4ad956c4c17253b86cdbf0bd3b754633cdeb56e287effb595e20dbb446",
+            "tokens": 8,
+            "sha256": "ba7929381ff30d7c5d07edd5f77a9f738441672f3ffe97f7f5f32861c011e668",
+            "prefill_ms": 16349.203,
+            "decode_ms": 210.83,
+            "finish": "length",
+            "accepted": 6,
+            "offered": 9,
+            "reused": 0,
+            "fresh": 8273,
+            "wall_ms": 16560.754,
+            "vitals": {"MemAvailable": 72305,"SwapFree": 7142,"amdgpu_mC": 77000,"k10temp_mC": 80875,"gtt": 51942477824,"VmHWM": 14398400,"VmRSS": 265900}
+          }
+        ],
+        "equal": true
+      },
+      {
+        "label": "anchor",
+        "samples": [
+          {
+            "name": "read",
+            "inputs": 100088,
+            "prompt_sha256": "1c7934071a400347a1d9dd55b1af9f87d37d9fb5b32cf79ced3bd69088a91f81",
+            "tokens": 0,
+            "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "prefill_ms": 237036.47,
+            "decode_ms": 0.012,
+            "finish": "prefill",
+            "accepted": 0,
+            "offered": 0,
+            "reused": 0,
+            "fresh": 100088,
+            "wall_ms": 237041.93,
+            "vitals": {"MemAvailable": 71596,"SwapFree": 7143,"amdgpu_mC": 71000,"k10temp_mC": 81625,"gtt": 51942477824,"VmHWM": 14398400,"VmRSS": 943816}
+          },
+          {
+            "name": "away",
+            "inputs": 6144,
+            "prompt_sha256": "4cdf693385b77597401cdb3cf9f847fc61aeb35fc368a268294a9486236cf827",
+            "tokens": 0,
+            "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "prefill_ms": 11996.631,
+            "decode_ms": 0.002,
+            "finish": "prefill",
+            "accepted": 0,
+            "offered": 0,
+            "reused": 0,
+            "fresh": 6144,
+            "wall_ms": 11997.037,
+            "vitals": {"MemAvailable": 71746,"SwapFree": 7144,"amdgpu_mC": 80000,"k10temp_mC": 81250,"gtt": 51942477824,"VmHWM": 14398400,"VmRSS": 943816}
+          },
+          {
+            "name": "away-return",
+            "inputs": 100089,
+            "prompt_sha256": "faef3b9e7dced892117921239ee130c606657f36461d9e6df445367d8f411730",
+            "tokens": 17,
+            "sha256": "67a78152be0ed6f1f9f43757328aa25724298762c585159a453caefc3ecb0002",
+            "prefill_ms": 119.211,
+            "decode_ms": 1122.965,
+            "finish": "eos",
+            "accepted": 7,
+            "offered": 52,
+            "reused": 100088,
+            "fresh": 1,
+            "wall_ms": 1249.616,
+            "vitals": {"MemAvailable": 71747,"SwapFree": 7144,"amdgpu_mC": 75000,"k10temp_mC": 79875,"gtt": 51942477824,"VmHWM": 14398400,"VmRSS": 943816}
+          },
+          {
+            "name": "draft",
+            "inputs": 100089,
+            "prompt_sha256": "faef3b9e7dced892117921239ee130c606657f36461d9e6df445367d8f411730",
+            "tokens": 17,
+            "sha256": "67a78152be0ed6f1f9f43757328aa25724298762c585159a453caefc3ecb0002",
+            "prefill_ms": 118.901,
+            "decode_ms": 1111.197,
+            "finish": "eos",
+            "accepted": 7,
+            "offered": 48,
+            "reused": 100088,
+            "fresh": 1,
+            "wall_ms": 1236.986,
+            "vitals": {"MemAvailable": 71746,"SwapFree": 7144,"amdgpu_mC": 74000,"k10temp_mC": 79250,"gtt": 51942477824,"VmHWM": 14398400,"VmRSS": 943816}
+          },
+          {
+            "name": "plain",
+            "inputs": 100089,
+            "prompt_sha256": "faef3b9e7dced892117921239ee130c606657f36461d9e6df445367d8f411730",
+            "tokens": 17,
+            "sha256": "67a78152be0ed6f1f9f43757328aa25724298762c585159a453caefc3ecb0002",
+            "prefill_ms": 118.939,
+            "decode_ms": 1641.7,
+            "finish": "eos",
+            "accepted": 0,
+            "offered": 0,
+            "reused": 100088,
+            "fresh": 1,
+            "wall_ms": 1765.31,
+            "vitals": {"MemAvailable": 71754,"SwapFree": 7144,"amdgpu_mC": 75000,"k10temp_mC": 85125,"gtt": 51942477824,"VmHWM": 14398400,"VmRSS": 943816}
+          },
+          {
+            "name": "draft-2",
+            "inputs": 100089,
+            "prompt_sha256": "faef3b9e7dced892117921239ee130c606657f36461d9e6df445367d8f411730",
+            "tokens": 17,
+            "sha256": "67a78152be0ed6f1f9f43757328aa25724298762c585159a453caefc3ecb0002",
+            "prefill_ms": 118.378,
+            "decode_ms": 1114.27,
+            "finish": "eos",
+            "accepted": 7,
+            "offered": 48,
+            "reused": 100088,
+            "fresh": 1,
+            "wall_ms": 1238.356,
+            "vitals": {"MemAvailable": 71755,"SwapFree": 7144,"amdgpu_mC": 74000,"k10temp_mC": 82375,"gtt": 51942477824,"VmHWM": 14398400,"VmRSS": 943816}
+          }
+        ]
+      }
+    ],
+    "info": "INFO engine=strata-muse-glimmer arch=muse_glimmer backend=hip model=muse-glimmer-1.5-30b layers=52 vocab=202048 parallel=1 batch_slots=0 kv_dtype=int4_global_f16_window chunk=2048 passes=2 visits=68 loop_sha256=1e30a760d3b4937a623d75713c6cdb13f6b8e2b89d411e03d21c69abf12ea411 drafter=dflash2 attention_order=whole prompt_lookup=0 images=0 weight_bytes=16246360064 state_bytes=1159725056 conversation_cache_mib=4096 conversation_cache_slots=4 gdsf=1",
+    "ready": {"MemAvailable": 72040,"SwapFree": 7142,"amdgpu_mC": 75000,"k10temp_mC": 79500,"gtt": 51942457344,"VmHWM": 14398400,"VmRSS": 243772},
+    "clean": true
+  },
+  "reference-A": {
+    "mode": "original",
+    "binary": "8e56e600fb9538fca57d3cab511cad6174bb6e9418b0931d560684ddcb65235b",
+    "visits": 68,
+    "initial": {"MemAvailable": 90685,"SwapFree": 7140,"amdgpu_mC": 65000,"k10temp_mC": 78625},
+    "runs": [
+      {
+        "label": "258-512",
+        "samples": [
+          {
+            "name": "generation",
+            "inputs": 258,
+            "prompt_sha256": "4c670ea49647b49ebed54d0a066a077be0e471a56d1cd4381ecca89be779dad5",
+            "tokens": 513,
+            "sha256": "f74a33f2a6a34f4ce0945b291c6712fecc124841c2107a9ced1ae0c0ce500ff6",
+            "prefill_ms": 697.874,
+            "decode_ms": 7587.455,
+            "finish": "length",
+            "accepted": 439,
+            "offered": 895,
+            "reused": 0,
+            "fresh": 258,
+            "wall_ms": 8285.39,
+            "vitals": {"MemAvailable": 72209,"SwapFree": 7140,"amdgpu_mC": 75000,"k10temp_mC": 76625,"gtt": 51942449152,"VmHWM": 14400084,"VmRSS": 276920}
+          },
+          {
+            "name": "return",
+            "inputs": 787,
+            "prompt_sha256": "1da6ceb387203545f52b107dc78786855c360ef51491c3e90917aeb020a37c85",
+            "tokens": 8,
+            "sha256": "3bba54054af2a6c51817fe8e6d43f07ad506668ca6b4e2328953d7327a5fddeb",
+            "prefill_ms": 103.709,
+            "decode_ms": 204.494,
+            "finish": "length",
+            "accepted": 6,
+            "offered": 11,
+            "reused": 770,
+            "fresh": 17,
+            "wall_ms": 308.295,
+            "vitals": {"MemAvailable": 72209,"SwapFree": 7140,"amdgpu_mC": 76000,"k10temp_mC": 77000,"gtt": 51942449152,"VmHWM": 14400084,"VmRSS": 276920}
+          },
+          {
+            "name": "cold",
+            "inputs": 787,
+            "prompt_sha256": "1da6ceb387203545f52b107dc78786855c360ef51491c3e90917aeb020a37c85",
+            "tokens": 8,
+            "sha256": "c751ca43177deb1cceb2a6eafbcd7f94aa676f39ea657f833a7e8d40c2f80405",
+            "prefill_ms": 1656.985,
+            "decode_ms": 104.843,
+            "finish": "length",
+            "accepted": 6,
+            "offered": 7,
+            "reused": 0,
+            "fresh": 787,
+            "wall_ms": 1761.963,
+            "vitals": {"MemAvailable": 72107,"SwapFree": 7140,"amdgpu_mC": 75000,"k10temp_mC": 79125,"gtt": 51942449152,"VmHWM": 14400084,"VmRSS": 276920}
+          }
+        ],
+        "equal": false
+      },
+      {
+        "label": "258-64",
+        "samples": [
+          {
+            "name": "generation",
+            "inputs": 258,
+            "prompt_sha256": "4c670ea49647b49ebed54d0a066a077be0e471a56d1cd4381ecca89be779dad5",
+            "tokens": 65,
+            "sha256": "df8176716e6e8222c4c7b334021cbef3015ecdd7c86e577c07cf40ce42561db2",
+            "prefill_ms": 696.256,
+            "decode_ms": 544.721,
+            "finish": "length",
+            "accepted": 60,
+            "offered": 71,
+            "reused": 0,
+            "fresh": 258,
+            "wall_ms": 1241.073,
+            "vitals": {"MemAvailable": 72124,"SwapFree": 7140,"amdgpu_mC": 74000,"k10temp_mC": 79125,"gtt": 51942449152,"VmHWM": 14400084,"VmRSS": 276920}
+          },
+          {
+            "name": "return",
+            "inputs": 339,
+            "prompt_sha256": "78eb55611dddaa293e940b42f8c043a8ae5279dd9b55445e523f49ad745a8f65",
+            "tokens": 8,
+            "sha256": "3bba54054af2a6c51817fe8e6d43f07ad506668ca6b4e2328953d7327a5fddeb",
+            "prefill_ms": 102.151,
+            "decode_ms": 103.895,
+            "finish": "length",
+            "accepted": 6,
+            "offered": 7,
+            "reused": 322,
+            "fresh": 17,
+            "wall_ms": 206.143,
+            "vitals": {"MemAvailable": 72132,"SwapFree": 7140,"amdgpu_mC": 77000,"k10temp_mC": 79125,"gtt": 51942449152,"VmHWM": 14400084,"VmRSS": 276920}
+          },
+          {
+            "name": "cold",
+            "inputs": 339,
+            "prompt_sha256": "78eb55611dddaa293e940b42f8c043a8ae5279dd9b55445e523f49ad745a8f65",
+            "tokens": 8,
+            "sha256": "3bba54054af2a6c51817fe8e6d43f07ad506668ca6b4e2328953d7327a5fddeb",
+            "prefill_ms": 722.168,
+            "decode_ms": 203.627,
+            "finish": "length",
+            "accepted": 6,
+            "offered": 8,
+            "reused": 0,
+            "fresh": 339,
+            "wall_ms": 925.881,
+            "vitals": {"MemAvailable": 72135,"SwapFree": 7140,"amdgpu_mC": 77000,"k10temp_mC": 79500,"gtt": 51942449152,"VmHWM": 14400084,"VmRSS": 276920}
+          }
+        ],
+        "equal": true
+      }
+    ],
+    "info": "INFO engine=strata-muse-glimmer arch=muse_glimmer backend=hip model=muse-glimmer-1.5-30b layers=52 vocab=202048 parallel=1 batch_slots=0 kv_dtype=int4_global_f16_window chunk=2048 passes=2 visits=68 loop_sha256=1e30a760d3b4937a623d75713c6cdb13f6b8e2b89d411e03d21c69abf12ea411 drafter=dflash2 prompt_lookup=0 images=0 weight_bytes=16246360064 state_bytes=1159725056 conversation_cache_mib=4096 conversation_cache_slots=4 gdsf=1",
+    "ready": {"MemAvailable": 72071,"SwapFree": 7140,"amdgpu_mC": 75000,"k10temp_mC": 77250,"gtt": 51942428672,"VmHWM": 14400084,"VmRSS": 243792},
+    "clean": true
+  },
+  "reference-B": {
+    "mode": "original",
+    "binary": "8e56e600fb9538fca57d3cab511cad6174bb6e9418b0931d560684ddcb65235b",
+    "visits": 68,
+    "initial": {"MemAvailable": 90640,"SwapFree": 7140,"amdgpu_mC": 65000,"k10temp_mC": 79250},
+    "runs": [
+      {
+        "label": "258-512",
+        "samples": [
+          {
+            "name": "generation",
+            "inputs": 258,
+            "prompt_sha256": "4c670ea49647b49ebed54d0a066a077be0e471a56d1cd4381ecca89be779dad5",
+            "tokens": 513,
+            "sha256": "f74a33f2a6a34f4ce0945b291c6712fecc124841c2107a9ced1ae0c0ce500ff6",
+            "prefill_ms": 697.042,
+            "decode_ms": 7594.774,
+            "finish": "length",
+            "accepted": 439,
+            "offered": 895,
+            "reused": 0,
+            "fresh": 258,
+            "wall_ms": 8291.886,
+            "vitals": {"MemAvailable": 72044,"SwapFree": 7140,"amdgpu_mC": 75000,"k10temp_mC": 76625,"gtt": 51942449152,"VmHWM": 14398980,"VmRSS": 276988}
+          },
+          {
+            "name": "return",
+            "inputs": 787,
+            "prompt_sha256": "1da6ceb387203545f52b107dc78786855c360ef51491c3e90917aeb020a37c85",
+            "tokens": 8,
+            "sha256": "3bba54054af2a6c51817fe8e6d43f07ad506668ca6b4e2328953d7327a5fddeb",
+            "prefill_ms": 103.466,
+            "decode_ms": 204.319,
+            "finish": "length",
+            "accepted": 6,
+            "offered": 11,
+            "reused": 770,
+            "fresh": 17,
+            "wall_ms": 307.882,
+            "vitals": {"MemAvailable": 72044,"SwapFree": 7140,"amdgpu_mC": 77000,"k10temp_mC": 76875,"gtt": 51942449152,"VmHWM": 14398980,"VmRSS": 276988}
+          },
+          {
+            "name": "cold",
+            "inputs": 787,
+            "prompt_sha256": "1da6ceb387203545f52b107dc78786855c360ef51491c3e90917aeb020a37c85",
+            "tokens": 8,
+            "sha256": "c751ca43177deb1cceb2a6eafbcd7f94aa676f39ea657f833a7e8d40c2f80405",
+            "prefill_ms": 1654.459,
+            "decode_ms": 105.571,
+            "finish": "length",
+            "accepted": 6,
+            "offered": 7,
+            "reused": 0,
+            "fresh": 787,
+            "wall_ms": 1760.176,
+            "vitals": {"MemAvailable": 72045,"SwapFree": 7140,"amdgpu_mC": 75000,"k10temp_mC": 79125,"gtt": 51942449152,"VmHWM": 14398980,"VmRSS": 276988}
+          }
+        ],
+        "equal": false
+      }
+    ],
+    "info": "INFO engine=strata-muse-glimmer arch=muse_glimmer backend=hip model=muse-glimmer-1.5-30b layers=52 vocab=202048 parallel=1 batch_slots=0 kv_dtype=int4_global_f16_window chunk=2048 passes=2 visits=68 loop_sha256=1e30a760d3b4937a623d75713c6cdb13f6b8e2b89d411e03d21c69abf12ea411 drafter=dflash2 prompt_lookup=0 images=0 weight_bytes=16246360064 state_bytes=1159725056 conversation_cache_mib=4096 conversation_cache_slots=4 gdsf=1",
+    "ready": {"MemAvailable": 72056,"SwapFree": 7140,"amdgpu_mC": 76000,"k10temp_mC": 78500,"gtt": 51942428672,"VmHWM": 14398980,"VmRSS": 243864},
+    "clean": true
+  },
+  "reference-C": {
+    "mode": "original",
+    "binary": "8e56e600fb9538fca57d3cab511cad6174bb6e9418b0931d560684ddcb65235b",
+    "visits": 68,
+    "initial": {"MemAvailable": 90566,"SwapFree": 7140,"amdgpu_mC": 65000,"k10temp_mC": 79000},
+    "runs": [
+      {
+        "label": "258-512",
+        "samples": [
+          {
+            "name": "generation",
+            "inputs": 258,
+            "prompt_sha256": "4c670ea49647b49ebed54d0a066a077be0e471a56d1cd4381ecca89be779dad5",
+            "tokens": 513,
+            "sha256": "f74a33f2a6a34f4ce0945b291c6712fecc124841c2107a9ced1ae0c0ce500ff6",
+            "prefill_ms": 696.978,
+            "decode_ms": 7589.002,
+            "finish": "length",
+            "accepted": 439,
+            "offered": 895,
+            "reused": 0,
+            "fresh": 258,
+            "wall_ms": 8286.052,
+            "vitals": {"MemAvailable": 72144,"SwapFree": 7140,"amdgpu_mC": 75000,"k10temp_mC": 76500,"gtt": 51942449152,"VmHWM": 14399252,"VmRSS": 277028}
+          },
+          {
+            "name": "return",
+            "inputs": 787,
+            "prompt_sha256": "1da6ceb387203545f52b107dc78786855c360ef51491c3e90917aeb020a37c85",
+            "tokens": 8,
+            "sha256": "3bba54054af2a6c51817fe8e6d43f07ad506668ca6b4e2328953d7327a5fddeb",
+            "prefill_ms": 103.743,
+            "decode_ms": 203.812,
+            "finish": "length",
+            "accepted": 6,
+            "offered": 11,
+            "reused": 770,
+            "fresh": 17,
+            "wall_ms": 307.662,
+            "vitals": {"MemAvailable": 72158,"SwapFree": 7140,"amdgpu_mC": 77000,"k10temp_mC": 76875,"gtt": 51942449152,"VmHWM": 14399252,"VmRSS": 277028}
+          },
+          {
+            "name": "cold",
+            "inputs": 787,
+            "prompt_sha256": "1da6ceb387203545f52b107dc78786855c360ef51491c3e90917aeb020a37c85",
+            "tokens": 8,
+            "sha256": "c751ca43177deb1cceb2a6eafbcd7f94aa676f39ea657f833a7e8d40c2f80405",
+            "prefill_ms": 1653.343,
+            "decode_ms": 104.83,
+            "finish": "length",
+            "accepted": 6,
+            "offered": 7,
+            "reused": 0,
+            "fresh": 787,
+            "wall_ms": 1758.283,
+            "vitals": {"MemAvailable": 72184,"SwapFree": 7140,"amdgpu_mC": 75000,"k10temp_mC": 79000,"gtt": 51942449152,"VmHWM": 14399252,"VmRSS": 277028}
+          }
+        ],
+        "equal": false
+      }
+    ],
+    "info": "INFO engine=strata-muse-glimmer arch=muse_glimmer backend=hip model=muse-glimmer-1.5-30b layers=52 vocab=202048 parallel=1 batch_slots=0 kv_dtype=int4_global_f16_window chunk=2048 passes=2 visits=68 loop_sha256=1e30a760d3b4937a623d75713c6cdb13f6b8e2b89d411e03d21c69abf12ea411 drafter=dflash2 prompt_lookup=0 images=0 weight_bytes=16246360064 state_bytes=1159725056 conversation_cache_mib=4096 conversation_cache_slots=4 gdsf=1",
+    "ready": {"MemAvailable": 71989,"SwapFree": 7140,"amdgpu_mC": 76000,"k10temp_mC": 78875,"gtt": 51942428672,"VmHWM": 14399252,"VmRSS": 243900},
+    "clean": true
+  },
+  "replay-A": {
+    "mode": "replay",
+    "binary": "cbebc44afa5565608b6fca5fb66b4e2ce3d3ea6d4c86101ff9e9d17cd689778a",
+    "visits": 68,
+    "initial": {"MemAvailable": 90833,"SwapFree": 7140,"amdgpu_mC": 66000,"k10temp_mC": 79250},
+    "runs": [
+      {
+        "label": "258-512",
+        "samples": [
+          {
+            "name": "generation",
+            "inputs": 258,
+            "prompt_sha256": "4c670ea49647b49ebed54d0a066a077be0e471a56d1cd4381ecca89be779dad5",
+            "tokens": 513,
+            "sha256": "f74a33f2a6a34f4ce0945b291c6712fecc124841c2107a9ced1ae0c0ce500ff6",
+            "prefill_ms": 699.866,
+            "decode_ms": 7590.067,
+            "finish": "length",
+            "accepted": 439,
+            "offered": 895,
+            "reused": 0,
+            "fresh": 258,
+            "wall_ms": 8289.996,
+            "vitals": {"MemAvailable": 72193,"SwapFree": 7140,"amdgpu_mC": 76000,"k10temp_mC": 76750,"gtt": 51942449152,"VmHWM": 14397964,"VmRSS": 276980}
+          },
+          {
+            "name": "return",
+            "inputs": 787,
+            "prompt_sha256": "1da6ceb387203545f52b107dc78786855c360ef51491c3e90917aeb020a37c85",
+            "tokens": 8,
+            "sha256": "c751ca43177deb1cceb2a6eafbcd7f94aa676f39ea657f833a7e8d40c2f80405",
+            "prefill_ms": 1162.634,
+            "decode_ms": 105.033,
+            "finish": "length",
+            "accepted": 6,
+            "offered": 7,
+            "reused": 258,
+            "fresh": 529,
+            "wall_ms": 1267.772,
+            "vitals": {"MemAvailable": 72209,"SwapFree": 7140,"amdgpu_mC": 76000,"k10temp_mC": 79000,"gtt": 51942449152,"VmHWM": 14397964,"VmRSS": 276980}
+          },
+          {
+            "name": "cold",
+            "inputs": 787,
+            "prompt_sha256": "1da6ceb387203545f52b107dc78786855c360ef51491c3e90917aeb020a37c85",
+            "tokens": 8,
+            "sha256": "c751ca43177deb1cceb2a6eafbcd7f94aa676f39ea657f833a7e8d40c2f80405",
+            "prefill_ms": 1647.501,
+            "decode_ms": 104.582,
+            "finish": "length",
+            "accepted": 6,
+            "offered": 7,
+            "reused": 0,
+            "fresh": 787,
+            "wall_ms": 1752.192,
+            "vitals": {"MemAvailable": 72234,"SwapFree": 7140,"amdgpu_mC": 76000,"k10temp_mC": 79875,"gtt": 51942449152,"VmHWM": 14397964,"VmRSS": 276980}
+          }
+        ],
+        "equal": true
+      },
+      {
+        "label": "258-64",
+        "samples": [
+          {
+            "name": "generation",
+            "inputs": 258,
+            "prompt_sha256": "4c670ea49647b49ebed54d0a066a077be0e471a56d1cd4381ecca89be779dad5",
+            "tokens": 65,
+            "sha256": "df8176716e6e8222c4c7b334021cbef3015ecdd7c86e577c07cf40ce42561db2",
+            "prefill_ms": 696.414,
+            "decode_ms": 544.319,
+            "finish": "length",
+            "accepted": 60,
+            "offered": 71,
+            "reused": 0,
+            "fresh": 258,
+            "wall_ms": 1240.832,
+            "vitals": {"MemAvailable": 72247,"SwapFree": 7140,"amdgpu_mC": 75000,"k10temp_mC": 79625,"gtt": 51942449152,"VmHWM": 14397964,"VmRSS": 276980}
+          },
+          {
+            "name": "return",
+            "inputs": 339,
+            "prompt_sha256": "78eb55611dddaa293e940b42f8c043a8ae5279dd9b55445e523f49ad745a8f65",
+            "tokens": 8,
+            "sha256": "3bba54054af2a6c51817fe8e6d43f07ad506668ca6b4e2328953d7327a5fddeb",
+            "prefill_ms": 230.352,
+            "decode_ms": 205.234,
+            "finish": "length",
+            "accepted": 6,
+            "offered": 8,
+            "reused": 258,
+            "fresh": 81,
+            "wall_ms": 435.705,
+            "vitals": {"MemAvailable": 72173,"SwapFree": 7140,"amdgpu_mC": 77000,"k10temp_mC": 80000,"gtt": 51942449152,"VmHWM": 14397964,"VmRSS": 276980}
+          },
+          {
+            "name": "cold",
+            "inputs": 339,
+            "prompt_sha256": "78eb55611dddaa293e940b42f8c043a8ae5279dd9b55445e523f49ad745a8f65",
+            "tokens": 8,
+            "sha256": "3bba54054af2a6c51817fe8e6d43f07ad506668ca6b4e2328953d7327a5fddeb",
+            "prefill_ms": 722.657,
+            "decode_ms": 203.319,
+            "finish": "length",
+            "accepted": 6,
+            "offered": 8,
+            "reused": 0,
+            "fresh": 339,
+            "wall_ms": 926.05,
+            "vitals": {"MemAvailable": 72177,"SwapFree": 7140,"amdgpu_mC": 77000,"k10temp_mC": 80000,"gtt": 51942449152,"VmHWM": 14397964,"VmRSS": 276980}
+          }
+        ],
+        "equal": true
+      }
+    ],
+    "info": "INFO engine=strata-muse-glimmer arch=muse_glimmer backend=hip model=muse-glimmer-1.5-30b layers=52 vocab=202048 parallel=1 batch_slots=0 kv_dtype=int4_global_f16_window chunk=2048 passes=2 visits=68 loop_sha256=1e30a760d3b4937a623d75713c6cdb13f6b8e2b89d411e03d21c69abf12ea411 drafter=dflash2 prompt_lookup=0 images=0 weight_bytes=16246360064 state_bytes=1159725056 conversation_cache_mib=4096 match_cold=1 conversation_cache_slots=4 gdsf=1",
+    "ready": {"MemAvailable": 72207,"SwapFree": 7140,"amdgpu_mC": 77000,"k10temp_mC": 78000,"gtt": 51942428672,"VmHWM": 14397964,"VmRSS": 243856},
+    "clean": true
+  },
+  "replay-B": {
+    "mode": "replay",
+    "binary": "cbebc44afa5565608b6fca5fb66b4e2ce3d3ea6d4c86101ff9e9d17cd689778a",
+    "visits": 68,
+    "initial": {"MemAvailable": 90610,"SwapFree": 7140,"amdgpu_mC": 65000,"k10temp_mC": 79250},
+    "runs": [
+      {
+        "label": "258-512",
+        "samples": [
+          {
+            "name": "generation",
+            "inputs": 258,
+            "prompt_sha256": "4c670ea49647b49ebed54d0a066a077be0e471a56d1cd4381ecca89be779dad5",
+            "tokens": 513,
+            "sha256": "f74a33f2a6a34f4ce0945b291c6712fecc124841c2107a9ced1ae0c0ce500ff6",
+            "prefill_ms": 697.436,
+            "decode_ms": 7596.305,
+            "finish": "length",
+            "accepted": 439,
+            "offered": 895,
+            "reused": 0,
+            "fresh": 258,
+            "wall_ms": 8293.806,
+            "vitals": {"MemAvailable": 72098,"SwapFree": 7140,"amdgpu_mC": 76000,"k10temp_mC": 76500,"gtt": 51942449152,"VmHWM": 14399220,"VmRSS": 276936}
+          },
+          {
+            "name": "return",
+            "inputs": 787,
+            "prompt_sha256": "1da6ceb387203545f52b107dc78786855c360ef51491c3e90917aeb020a37c85",
+            "tokens": 8,
+            "sha256": "c751ca43177deb1cceb2a6eafbcd7f94aa676f39ea657f833a7e8d40c2f80405",
+            "prefill_ms": 1162.486,
+            "decode_ms": 104.671,
+            "finish": "length",
+            "accepted": 6,
+            "offered": 7,
+            "reused": 258,
+            "fresh": 529,
+            "wall_ms": 1267.258,
+            "vitals": {"MemAvailable": 72112,"SwapFree": 7140,"amdgpu_mC": 75000,"k10temp_mC": 78750,"gtt": 51942449152,"VmHWM": 14399220,"VmRSS": 276936}
+          },
+          {
+            "name": "cold",
+            "inputs": 787,
+            "prompt_sha256": "1da6ceb387203545f52b107dc78786855c360ef51491c3e90917aeb020a37c85",
+            "tokens": 8,
+            "sha256": "c751ca43177deb1cceb2a6eafbcd7f94aa676f39ea657f833a7e8d40c2f80405",
+            "prefill_ms": 1650.855,
+            "decode_ms": 104.702,
+            "finish": "length",
+            "accepted": 6,
+            "offered": 7,
+            "reused": 0,
+            "fresh": 787,
+            "wall_ms": 1755.668,
+            "vitals": {"MemAvailable": 72125,"SwapFree": 7140,"amdgpu_mC": 76000,"k10temp_mC": 79750,"gtt": 51942449152,"VmHWM": 14399220,"VmRSS": 276936}
+          }
+        ],
+        "equal": true
+      }
+    ],
+    "info": "INFO engine=strata-muse-glimmer arch=muse_glimmer backend=hip model=muse-glimmer-1.5-30b layers=52 vocab=202048 parallel=1 batch_slots=0 kv_dtype=int4_global_f16_window chunk=2048 passes=2 visits=68 loop_sha256=1e30a760d3b4937a623d75713c6cdb13f6b8e2b89d411e03d21c69abf12ea411 drafter=dflash2 prompt_lookup=0 images=0 weight_bytes=16246360064 state_bytes=1159725056 conversation_cache_mib=4096 match_cold=1 conversation_cache_slots=4 gdsf=1",
+    "ready": {"MemAvailable": 72072,"SwapFree": 7140,"amdgpu_mC": 77000,"k10temp_mC": 77375,"gtt": 51942428672,"VmHWM": 14399220,"VmRSS": 243808},
+    "clean": true
+  },
+  "replay-C": {
+    "mode": "replay",
+    "binary": "cbebc44afa5565608b6fca5fb66b4e2ce3d3ea6d4c86101ff9e9d17cd689778a",
+    "visits": 68,
+    "initial": {"MemAvailable": 90578,"SwapFree": 7140,"amdgpu_mC": 65000,"k10temp_mC": 78625},
+    "runs": [
+      {
+        "label": "258-512",
+        "samples": [
+          {
+            "name": "generation",
+            "inputs": 258,
+            "prompt_sha256": "4c670ea49647b49ebed54d0a066a077be0e471a56d1cd4381ecca89be779dad5",
+            "tokens": 513,
+            "sha256": "f74a33f2a6a34f4ce0945b291c6712fecc124841c2107a9ced1ae0c0ce500ff6",
+            "prefill_ms": 698.893,
+            "decode_ms": 7600.529,
+            "finish": "length",
+            "accepted": 439,
+            "offered": 895,
+            "reused": 0,
+            "fresh": 258,
+            "wall_ms": 8299.497,
+            "vitals": {"MemAvailable": 71966,"SwapFree": 7140,"amdgpu_mC": 75000,"k10temp_mC": 76625,"gtt": 51942449152,"VmHWM": 14398504,"VmRSS": 276988}
+          },
+          {
+            "name": "return",
+            "inputs": 787,
+            "prompt_sha256": "1da6ceb387203545f52b107dc78786855c360ef51491c3e90917aeb020a37c85",
+            "tokens": 8,
+            "sha256": "c751ca43177deb1cceb2a6eafbcd7f94aa676f39ea657f833a7e8d40c2f80405",
+            "prefill_ms": 1163.162,
+            "decode_ms": 104.677,
+            "finish": "length",
+            "accepted": 6,
+            "offered": 7,
+            "reused": 258,
+            "fresh": 529,
+            "wall_ms": 1267.957,
+            "vitals": {"MemAvailable": 71997,"SwapFree": 7140,"amdgpu_mC": 76000,"k10temp_mC": 78750,"gtt": 51942449152,"VmHWM": 14398504,"VmRSS": 276988}
+          },
+          {
+            "name": "cold",
+            "inputs": 787,
+            "prompt_sha256": "1da6ceb387203545f52b107dc78786855c360ef51491c3e90917aeb020a37c85",
+            "tokens": 8,
+            "sha256": "c751ca43177deb1cceb2a6eafbcd7f94aa676f39ea657f833a7e8d40c2f80405",
+            "prefill_ms": 1649.468,
+            "decode_ms": 104.941,
+            "finish": "length",
+            "accepted": 6,
+            "offered": 7,
+            "reused": 0,
+            "fresh": 787,
+            "wall_ms": 1754.533,
+            "vitals": {"MemAvailable": 72031,"SwapFree": 7140,"amdgpu_mC": 76000,"k10temp_mC": 79500,"gtt": 51942449152,"VmHWM": 14398504,"VmRSS": 276988}
+          }
+        ],
+        "equal": true
+      }
+    ],
+    "info": "INFO engine=strata-muse-glimmer arch=muse_glimmer backend=hip model=muse-glimmer-1.5-30b layers=52 vocab=202048 parallel=1 batch_slots=0 kv_dtype=int4_global_f16_window chunk=2048 passes=2 visits=68 loop_sha256=1e30a760d3b4937a623d75713c6cdb13f6b8e2b89d411e03d21c69abf12ea411 drafter=dflash2 prompt_lookup=0 images=0 weight_bytes=16246360064 state_bytes=1159725056 conversation_cache_mib=4096 match_cold=1 conversation_cache_slots=4 gdsf=1",
+    "ready": {"MemAvailable": 71992,"SwapFree": 7140,"amdgpu_mC": 77000,"k10temp_mC": 77250,"gtt": 51942428672,"VmHWM": 14398504,"VmRSS": 243860},
+    "clean": true
+  }
+}

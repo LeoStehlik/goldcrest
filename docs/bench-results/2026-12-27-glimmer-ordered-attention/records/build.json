@@ -1,0 +1,18 @@
+{
+  "stock": {
+    "checked_out": "27fc6ffe2666bcdbf0fe947b776d185b86ff8d6d",
+    "clean_worker": "534bd11bb405294a6536ab239982de8912ea793ed4c15b18eb1cd89164c5a0c9",
+    "tested_worker": "534bd11bb405294a6536ab239982de8912ea793ed4c15b18eb1cd89164c5a0c9",
+    "ctest_passed_seconds": {"muse.attention_wave": 5.61,"muse.attention_stage": 5.49,"muse.attention_order": 1.65,"muse.input": 0.02,"muse.cache_decode": 0.49,"muse.cache_gdsf": 0.49,"muse.config": 0.02,"muse.draft_policy": 0.02,"muse.weights": 0.32,"muse.projection": 0.98,"muse.attention": 0.17,"muse.executor": 1.28,"muse.drafter": 0.92,"muse.vision_encoder": 0.36},
+    "exact_comparisons": 295,
+    "exact_values": 60719104
+  },
+  "t2": {
+    "checked_out": "27fc6ffe2666bcdbf0fe947b776d185b86ff8d6d",
+    "clean_worker": "34dba660fe8b8037d4fac5b4db5676c0d0bfa908e4428cdb89d0d1ae47a16f2f",
+    "tested_worker": "34dba660fe8b8037d4fac5b4db5676c0d0bfa908e4428cdb89d0d1ae47a16f2f",
+    "ctest_passed_seconds": {"muse.attention_wave": 5.66,"muse.attention_stage": 5.5,"muse.attention_order": 1.65,"muse.input": 0.02,"muse.cache_decode": 0.5,"muse.cache_gdsf": 0.49,"muse.config": 0.02,"muse.draft_policy": 0.02,"muse.weights": 0.33,"muse.projection": 0.99,"muse.attention": 0.18,"muse.executor": 1.26,"muse.drafter": 0.91,"muse.vision_encoder": 0.37},
+    "exact_comparisons": 295,
+    "exact_values": 60719104
+  }
+}

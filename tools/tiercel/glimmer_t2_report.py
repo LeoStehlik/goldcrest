@@ -165,14 +165,17 @@ def systems(data):
     return summary
 
 
-def worker_args(weights, adapter, draft=True):
+def worker_args(weights, adapter, draft=True, *, order='auto'):
     """Verify local archives before launching either research worker."""
-    revision = check.check_workers(ROOT)
-    weight = check.check_adapter(adapter, revision) if adapter else None
+    ordered, expected = check.verify_runtime(ROOT)
+    require(order == 'auto' or (order == 'whole' and ordered), 'unsupported attention order')
+    weight = check.check_adapter(adapter, expected) if adapter else None
     exe = ROOT / 'bin' / (check.LOOP if weight else check.STOCK)
     command = [str(exe), '--serve', '--model', str(weights / 'INT4'), '--ctx', '131072',
                '--chunk', '2048', '--conversation-cache-mib', '4096',
                '--conversation-cache-slots', '4', '--min-free-mib', '32768']
+    if order != 'auto':
+        command.extend(['--attention-order', order])
     if weight:
         command.extend(['--loop-adapter', str(weight)])
     if draft:

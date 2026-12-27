@@ -1,0 +1,172 @@
+{
+  "pin-on-0": {
+    "worker": "d71f9a5952a5189046d24ea5f4d9a9212bd3afaa38c2c4d2a670e1020f18702d",
+    "knobs": {"--max-context": "16384","--spec": "3","--prompt-cache": "3","--expert-cache": "auto","--prefill": "4096","--kv": "int8"},
+    "mtp": false,
+    "records": [
+      {
+        "key": "pinned",
+        "inputs": 4097,
+        "in_sha": "0995e1adc507c0b47c9a17834ce78780336b3629235bdfff3a2c0a3715f6b57b",
+        "limit": 48,
+        "reused": 0,
+        "generated": 3,
+        "out_sha": "8074c2707418ff9e22e66e992609892216b33a22fb100735a1ec473d1316bebe",
+        "prefill_ms": 2523.2,
+        "decode_ms": 65.3,
+        "summary": ["stop","0","0","0","0","0","0","0","0.0","4097","0"],
+        "dump": 0,
+        "score_sha": "59340fdac0267db7ce3365eac1412735a9c4a1ce5193283b2610697c2d523a18",
+        "score_count": 248320,
+        "top_id": 19,
+        "first_matches": true,
+        "first_id": 19,
+        "first_two": [19,23],
+        "margin": 0.13447952270507812,
+        "numeric": "47",
+        "first_digit_8_minus_4": -0.13447952270507812
+      }
+    ],
+    "pin": 0,
+    "cache_short_prefix": "0",
+    "batch_counts": [4090],
+    "parts": [],
+    "checkpoints": 1
+  },
+  "pin-on-4081": {
+    "worker": "d71f9a5952a5189046d24ea5f4d9a9212bd3afaa38c2c4d2a670e1020f18702d",
+    "knobs": {"--max-context": "16384","--spec": "3","--prompt-cache": "3","--expert-cache": "auto","--prefill": "4096","--kv": "int8"},
+    "mtp": false,
+    "records": [
+      {
+        "key": "pinned",
+        "inputs": 4097,
+        "in_sha": "0995e1adc507c0b47c9a17834ce78780336b3629235bdfff3a2c0a3715f6b57b",
+        "limit": 48,
+        "reused": 0,
+        "generated": 3,
+        "out_sha": "8074c2707418ff9e22e66e992609892216b33a22fb100735a1ec473d1316bebe",
+        "prefill_ms": 2616.5,
+        "decode_ms": 65.2,
+        "summary": ["stop","0","0","0","0","0","0","0","0.0","4097","0"],
+        "dump": 0,
+        "score_sha": "aa201009918416bfd45b9c586d1b89ff12458d9753dc748fdb4eb202a842c689",
+        "score_count": 248320,
+        "top_id": 19,
+        "first_matches": true,
+        "first_id": 19,
+        "first_two": [19,23],
+        "margin": 0.4333972930908203,
+        "numeric": "47",
+        "first_digit_8_minus_4": -0.4333972930908203
+      }
+    ],
+    "pin": 4081,
+    "cache_short_prefix": "0",
+    "batch_counts": [4081],
+    "parts": [],
+    "checkpoints": 2
+  },
+  "pin-on-4080": {
+    "worker": "d71f9a5952a5189046d24ea5f4d9a9212bd3afaa38c2c4d2a670e1020f18702d",
+    "knobs": {"--max-context": "16384","--spec": "3","--prompt-cache": "3","--expert-cache": "auto","--prefill": "4096","--kv": "int8"},
+    "mtp": false,
+    "records": [
+      {
+        "key": "pinned",
+        "inputs": 4097,
+        "in_sha": "0995e1adc507c0b47c9a17834ce78780336b3629235bdfff3a2c0a3715f6b57b",
+        "limit": 48,
+        "reused": 0,
+        "generated": 3,
+        "out_sha": "231e5fc0317d13146fff1865b3cb0955bc471fd30a6b98807a5fec8436b5480a",
+        "prefill_ms": 2617.1,
+        "decode_ms": 65.5,
+        "summary": ["stop","0","0","0","0","0","0","0","0.0","4097","0"],
+        "dump": 0,
+        "score_sha": "af5af9c505d721fa17bccdf605acb0fd56cfbe3be3b93f16234065d14b9f5d4f",
+        "score_count": 248320,
+        "top_id": 23,
+        "first_matches": true,
+        "first_id": 23,
+        "first_two": [23,332],
+        "margin": 1.2426681518554688,
+        "numeric": "86",
+        "first_digit_8_minus_4": 2.3375511169433594
+      }
+    ],
+    "pin": 4080,
+    "cache_short_prefix": "0",
+    "batch_counts": [4080],
+    "parts": [],
+    "checkpoints": 2
+  },
+  "pin-off-4081": {
+    "worker": "d71f9a5952a5189046d24ea5f4d9a9212bd3afaa38c2c4d2a670e1020f18702d",
+    "knobs": {"--max-context": "16384","--spec": "3","--prompt-cache": "3","--short-read": "0","--expert-cache": "auto","--prefill": "4096","--kv": "int8"},
+    "mtp": false,
+    "records": [
+      {
+        "key": "pinned",
+        "inputs": 4097,
+        "in_sha": "0995e1adc507c0b47c9a17834ce78780336b3629235bdfff3a2c0a3715f6b57b",
+        "limit": 48,
+        "reused": 0,
+        "generated": 3,
+        "out_sha": "231e5fc0317d13146fff1865b3cb0955bc471fd30a6b98807a5fec8436b5480a",
+        "prefill_ms": 2864.2,
+        "decode_ms": 65.5,
+        "summary": ["stop","0","0","0","0","0","0","0","0.0","4097","0"],
+        "dump": 0,
+        "score_sha": "e05bd0e0853c95146e92a1c4f8a7128e2612f48963ffc2b668b4e170a629caac",
+        "score_count": 248320,
+        "top_id": 23,
+        "first_matches": true,
+        "first_id": 23,
+        "first_two": [23,332],
+        "margin": 1.8947525024414062,
+        "numeric": "86",
+        "first_digit_8_minus_4": 1.930511474609375
+      }
+    ],
+    "pin": 4081,
+    "cache_short_prefix": "0",
+    "batch_counts": [4081,9,6],
+    "parts": [],
+    "checkpoints": 2
+  },
+  "pin-off-4080": {
+    "worker": "d71f9a5952a5189046d24ea5f4d9a9212bd3afaa38c2c4d2a670e1020f18702d",
+    "knobs": {"--max-context": "16384","--spec": "3","--prompt-cache": "3","--short-read": "0","--expert-cache": "auto","--prefill": "4096","--kv": "int8"},
+    "mtp": false,
+    "records": [
+      {
+        "key": "pinned",
+        "inputs": 4097,
+        "in_sha": "0995e1adc507c0b47c9a17834ce78780336b3629235bdfff3a2c0a3715f6b57b",
+        "limit": 48,
+        "reused": 0,
+        "generated": 48,
+        "out_sha": "7b8a4489dfd678ea969d0b63b72e2b593af83806f8fd2b270fb313499c9ce39f",
+        "prefill_ms": 2826.8,
+        "decode_ms": 1030.8,
+        "summary": ["length","3","12","0","0","0","0","0","0.0","4097","0"],
+        "dump": 0,
+        "score_sha": "ca7728591a4bda893c801ac0e1e70fa6686172e5365e082e986ed5e583da51fb",
+        "score_count": 248320,
+        "top_id": 760,
+        "first_matches": true,
+        "first_id": 760,
+        "first_two": [760,16],
+        "margin": 0.6832466125488281,
+        "numeric": null,
+        "first_digit_8_minus_4": -0.7579803466796875
+      }
+    ],
+    "pin": 4080,
+    "cache_short_prefix": "0",
+    "batch_counts": [4080,10,6],
+    "parts": [],
+    "checkpoints": 2
+  }
+}

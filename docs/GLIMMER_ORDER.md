@@ -46,6 +46,20 @@ python3 -m venv .venv
 
 Each check makes 34 requests and compares 17 pairs. It requires the expected cached-token counts, identical generated token IDs and finish reasons, and the original fresh answer on the ledger. A fallback to a full reread fails the check. The fixture at 2,049 tokens exercises a one-token final prefill chunk. The 513-token generation exercises the difference between the last token sent and the last token committed to the KV cache.
 
+For a negative control, add `--default-control` to a check with a new report path. That omits the switch and works with the published v2026.12.1 binaries as well. The command records every mismatched pair and exits with a failure if it finds any. On our test system, automatic dispatch reproduced four mismatches on stock and one on two-pass.
+
+## Try a direct request
+
+This example uses the two-pass worker for a short answer. The separate `glimmer.py` server below accepts the same switch. Drop `--adapter "$T2"` to try the single-pass worker. Without `--attention-order whole` the answer client uses automatic dispatch. The JSON result includes `attention_order` and the number of passes.
+
+```bash
+printf '%s\n' '{"messages":[{"role":"user","content":"Compute 47 + 39. Return the integer only."}]}' | \
+    .venv/bin/python -IB tools/tiercel/glimmer_t2_answer.py \
+    --weights "$MODELS" --adapter "$T2" --mode immediate --attention-order whole
+```
+
+The historical `glimmer_t2_report.py` and `glimmer_t2_boundary.py` replay commands keep automatic dispatch. Use `glimmer_order_check.py` for the comparison with whole order.
+
 ## Start a separate server
 
 Use an unused port. Inspect the following plan first. Drop `--plan` to start the server with your usual `STRATA_API_KEY` set. Omit both `--exe` and `--loop-adapter` for the single-pass model in the archive.

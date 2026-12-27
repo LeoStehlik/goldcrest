@@ -36,6 +36,30 @@ class ReleaseTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "source revisions differ"):
                 check.check_adapter(root, "b" * 40)
 
+    def test_candidate_uses_the_published_adapter_with_both_orders(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "BUILD.json").write_text(json.dumps({"version": check.ORDER_VERSION}))
+            adapter = Path("sidecar")
+            with patch.object(report, "ROOT", root), \
+                    patch.object(check, "check_workers", return_value="9" * 40) as workers, \
+                    patch.object(check, "check_adapter", return_value=adapter / "adapter.safetensors") as load, \
+                    patch.object(check, "sha", return_value=check.ADAPTER):
+                for order in ("auto", "whole"):
+                    cmd, digest = report.worker_args(Path("weights"), adapter, order=order)
+                    workers.assert_called_with(root, ordered=True)
+                    load.assert_called_with(adapter, check.ADAPTER_SOURCE)
+                    self.assertEqual(digest, check.ADAPTER)
+                    self.assertEqual("--attention-order" in cmd, order == "whole")
+                    if order == "whole":
+                        self.assertEqual(cmd[cmd.index("--attention-order") + 1], "whole")
+                with self.assertRaisesRegex(ValueError, "unsupported attention order"):
+                    report.worker_args(Path("weights"), None, order="typo")
+                (root / "BUILD.json").write_text(json.dumps({"version": check.VERSION}))
+                with self.assertRaisesRegex(ValueError, "unsupported attention order"):
+                    report.worker_args(Path("weights"), adapter, order="whole")
+                workers.assert_called_with(root, ordered=False)
+
     def test_answer_client_binds_adapter_to_worker_revision(self):
         revision = "f" * 40
         with patch.object(check, "check_workers", return_value=revision), \

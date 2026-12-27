@@ -1,0 +1,107 @@
+--- a/engine/src/muse_glimmer/prefix.hpp
++++ b/engine/src/muse_glimmer/prefix.hpp
+@@ -6,6 +6,8 @@
+ #include <algorithm>
+ #include <cstring>
+ #include <fstream>
++#include <openssl/sha.h>
++#include <iomanip>
+ #include <iostream>
+ #include <limits>
+ #include <stdexcept>
+@@ -129,6 +131,30 @@
+     bool gdsf() const { return cache_.gdsf_enabled(); }
+     void clear() { cache_.clear(); }
+
++    // Test executable only. Hash every LIVE cache row in session positions,
++    // including the packed global metadata. Ignore uncommitted draft rows.
++    static void report(std::ostream& log, const std::string& kind, const void* p, std::size_t n) {
++        unsigned char digest[SHA256_DIGEST_LENGTH];
++        if (!SHA256(static_cast<const unsigned char*>(p), n, digest)) throw std::runtime_error("hash");
++        log << kind << " " << n << " " << std::hex;
++        for (auto v: digest) log << std::setw(2) << std::setfill('0') << unsigned(v);
++        log << std::dec << '\n';
++    }
++    void inspect(mg::Session& s, const std::string& label, std::ostream& log) {
++        if (!scratch_) throw std::runtime_error("need prefix staging");
++        auto data = std::vector<std::uint8_t>(length(s, s.position));
++        transfer<false>(s, s.position, data.data());
++        auto* p=data.data();
++        report(log, label+"-scores",p,s.logits.size()*sizeof(float));
++        p+=s.logits.size()*sizeof(float);
++        unsigned i=0;
++        for (const auto& part : slices(s,s.position)) {
++            report(log,label+"-"+std::to_string(i++),p,part.bytes());
++            p+=part.bytes();
++        }
++        if (p!=data.data()+data.size()) throw std::runtime_error("position length");
++    }
++
+     // Restoring into an already live session is safe: the old rings are
+     // overwritten for precisely the positions the next forward may read.
+     std::size_t restore(mg::Session &session, const Ids &ids, const Images &images) {
+--- a/engine/src/muse_glimmer/main.cpp
++++ b/engine/src/muse_glimmer/main.cpp
+@@ -210,6 +210,8 @@
+             }
+             if (!cancelled) {
+                 taplab::probe.saved(*session,"ready");
++                if (taplab::probe.mode!="off" && taplab::probe.mode!="light")
++                    cache.inspect(*session,"start",taplab::probe.log);
+                 if (r.cache && r.checkpoint && reused != r.ids.size()) cache.save(*session, r.ids, pictures.keys);
+                 live = r.ids;
+                 live_images = pictures.keys;
+@@ -218,8 +220,35 @@
+             const auto began = Clock::now();
+             Decoded result;
+             if (cancelled) result.finish = "stop";
++            else if (taplab::probe.mode=="replay") {
++                if (!r.prefill || !r.cache || !r.checkpoint) throw std::runtime_error("replay format");
++                std::ifstream in(taplab::probe.dir.parent_path()/"replay");
++                unsigned keep,n;
++                std::size_t step=0;
++                while (in>>keep>>n) {
++                    if (!keep || keep>n || n>mg::Engine::kMaxVerifyRows ||
++                        session->position+n>o.context) throw std::runtime_error("bad replay");
++                    Ids chunk(n);
++                    for (auto& id : chunk)
++                        if (!(in>>id) || id<0 || id>=202048) throw std::runtime_error("bad replay token");
++                    mg::Engine::Sequence seq{session.get(),chunk};
++                    engine.Verify(std::span(&seq, 1));
++                    for (std::size_t i=0;i<keep;++i) {
++                        auto v=engine.VerifiedLogits(i);
++                        PrefixCache::report(taplab::probe.log,"row-"+std::to_string(session->position+i+1),v.data(),v.size_bytes());
++                    }
++                    engine.Accept(*session,keep-1);
++                    session->position+=keep-1;
++                    live.insert(live.end(),chunk.begin(),chunk.begin()+keep);
++                    ++step;
++                }
++                if (!step || !in.eof()) throw std::runtime_error("incomplete replay");
++                result.finish="prefill";
++            }
+             else if (r.prefill) result.finish = "prefill";
+             else result = decoder.run(engine, *session, r, commands, live, o.prompt_lookup);
++            if (!cancelled && taplab::probe.mode!="off" && taplab::probe.mode!="light")
++                cache.inspect(*session,"end",taplab::probe.log);
+             if (!r.cache || !r.checkpoint) { live.clear(); live_images.clear(); }
+             taplab::probe.close();
+             std::cout << "DONE " << result.count << ' ' << r.ids.size() << ' ' << read << ' '
+--- a/engine/src/muse_glimmer/decode.hpp
++++ b/engine/src/muse_glimmer/decode.hpp
+@@ -116,6 +116,15 @@
+                 ++kept;
+                 history.push_back(token);
+             }
++            if (taplab::probe.mode!="off" && taplab::probe.mode!="light") {
++                taplab::probe.log<<"batch "<<kept<<" "<<batch.size();
++                for (auto id : batch) taplab::probe.log<<" "<<id;
++                taplab::probe.log<<"\n";
++                for (std::size_t i=0;i<kept;++i) {
++                    auto v=engine.VerifiedLogits(i);
++                    PrefixCache::report(taplab::probe.log,"row-"+std::to_string(s.position+i+1),v.data(),v.size_bytes());
++                }
++            }
+             engine.Accept(s, kept - 1);
+             s.position += static_cast<std::uint32_t>(kept - 1);
+             taplab::probe.committed(s,kept,batch.size(),stats.accepted-prior_accepted,pending,done);

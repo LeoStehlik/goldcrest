@@ -28,6 +28,8 @@ DIGESTS = {
 # This candidate deliberately reuses the already published training export.
 # Keep the original verifier pins intact for the archived experiments.
 ORDER_VERSION = "2026.12.2-rc.1"
+ORDER_SOURCE = "27fc6ffe2666bcdbf0fe947b776d185b86ff8d6d"
+ORDER_TREE = "e5e333746f58b391aec5dac8a584f1e675ca2315"  # engine/src/muse_glimmer
 ADAPTER_SOURCE = "3d17bc21294ac3104c7c3025eb6c87f2c7accb95"
 ORDER_DATA = Path("docs/bench-results/2026-12-27-glimmer-ordered-attention")
 ORDER_DIGESTS = {
@@ -92,7 +94,12 @@ def check_workers(root, *, ordered=False):
     revision = check_release(info, "source", version=version)
     if ordered:
         require({Path("tools/tiercel/glimmer_order_check.py"), ORDER_DATA / "fixtures.json",
-                 Path("docs/GLIMMER_ORDER.md")} <= files, "incomplete attention order checks")
+                 Path("docs/GLIMMER_ORDER.md"), ORDER_DATA / "README.md",
+                 ORDER_DATA / "SHA256SUMS", ORDER_DATA / "audit.py"} <= files, "incomplete attention order checks")
+        evidence = verify_files(root / ORDER_DATA)
+        require({ORDER_DATA / name for name in evidence} <= files, "unlisted attention evidence")
+        require(info.get("engine_source") == ORDER_SOURCE and info.get("glimmer_tree") == ORDER_TREE,
+                "wrong Glimmer source")
         require(info.get("attention_order") == {"default": "auto", "experiment": "whole"}
                 and info.get("adapter_source") == ADAPTER_SOURCE, "wrong attention order profile")
     require(info["base_revision"] == BASE and info["model_source"] == GUFO, "different base revision")
@@ -178,15 +185,20 @@ def check_plan(root, model, adapter, *, order=None):
             break
 
 
+def verify_runtime(root):
+    """Select pinned workers, then verify which export the client must load."""
+    identity = root / "BUILD.json"
+    ordered = identity.is_file() and json.loads(identity.read_bytes()).get("version") == ORDER_VERSION
+    revision = check_workers(root, ordered=ordered)
+    return ordered, ADAPTER_SOURCE if ordered else revision
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--adapter", type=Path, help="directory containing the unpacked sidecar")
     parser.add_argument("--model", type=Path, help="also run CPU inspection of the local Meta INT4 directory")
     args = parser.parse_args()
-    info = json.loads((ROOT / "BUILD.json").read_text())
-    ordered = info.get("version") == ORDER_VERSION
-    revision = check_workers(ROOT, ordered=ordered)
-    expected = ADAPTER_SOURCE if ordered else revision
+    ordered, expected = verify_runtime(ROOT)
     path = check_adapter(args.adapter.resolve(), expected) if args.adapter else None
     if args.model:
         check_plan(ROOT, args.model.resolve(), path, order="auto" if ordered else None)
