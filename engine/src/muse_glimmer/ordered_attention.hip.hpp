@@ -245,7 +245,12 @@ __global__ void __launch_bounds__(kLanes) OrderedOutput(AttentionArgs a, Ordered
 }
 
 bool TryOrderedAttention(const AttentionArgs& a, hipStream_t stream) {
-  if (!a.rows || a.rows > kMaxGemvRows || !a.partials || a.first_position < 128 ||
+  // The score pass covers eight queries per block iteration. Three iterations
+  // still beat a serial scan on medium reads. Above that the additional
+  // workspace traffic outweighs the saved scan time. Prefer the regular
+  // prefill kernel on early medium reads where the whole scan is cheap.
+  if (!a.rows || a.rows > 3 * kWaves || !a.partials || a.first_position < 128 ||
+      (a.rows > kMaxGemvRows && a.first_position < 1024) ||
       a.kv_heads != 2 || !a.cache.ring_tiles ||
       (a.cache.packed ? a.window != 0 : a.window != 2048))
     return false;
@@ -259,7 +264,11 @@ bool TryOrderedAttention(const AttentionArgs& a, hipStream_t stream) {
   const unsigned value_words = a.cache.packed ? kTileValues / 2 : 0;
   const unsigned per_tile = a.kv_heads * (value_words + a.rows * (kScoreWords + kShare));
   if (a.partial_floats <= fixed) return false;
-  const unsigned limit = a.rows > kWaves ? 384 : 768;
+  // Bound score traffic at 12 MiB across the two KV heads per strip,
+  // and cap the key-tile scan independently for very small row counts.
+  constexpr unsigned score_budget = 12 * 1024 * 1024;
+  const unsigned row_tiles = score_budget / (2 * kScoreWords * sizeof(float));
+  const unsigned limit = std::min(768u, row_tiles / a.rows);
   const unsigned capacity =
       std::min<std::size_t>(limit, (a.partial_floats - fixed) / per_tile);
   if (capacity < kSteps) return false;
@@ -268,7 +277,14 @@ bool TryOrderedAttention(const AttentionArgs& a, hipStream_t stream) {
                               ? (a.first_position + 1 - a.window) / kKeyTile
                               : 0;
   const unsigned tiles = (a.first_position + a.rows + kKeyTile - 1) / kKeyTile - origin;
+  // An odd number of rows puts tile traffic 128 bytes out of alignment
+  // on gfx1151. Use only spare words after sizing the full strip. This
+  // preserves both the exact-fit case and the one-word-short fallback.
   auto* buf = a.partials + carry;
+  constexpr std::uintptr_t alignment = 256;
+  const auto addr = reinterpret_cast<std::uintptr_t>(buf);
+  const auto pad = ((alignment - addr % alignment) % alignment) / sizeof(float);
+  if (pad <= a.partial_floats - fixed - step * per_tile) buf += pad;
   for (unsigned at = 0; at < tiles; at += step) {
     const unsigned count = std::min(tiles - at, step);
     const unsigned blocks = count * a.kv_heads;

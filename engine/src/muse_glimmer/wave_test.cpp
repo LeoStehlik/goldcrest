@@ -197,10 +197,11 @@ int run(bool timing, bool order) {
       check(hipMemset(out.p, 0xFF, n * sizeof(float)));
       ReferenceAttention(a, nullptr);
       const auto expected = out.read(n);
-      constexpr std::array lengths{1u, 2u, 7u, 8u, 9u, 15u, 16u, 17u, 31u, 32u,
+      constexpr std::array lengths{1u, 2u, 7u, 8u, 9u, 15u, 16u, 17u, 18u, 19u, 20u,
+                                   21u, 22u, 23u, 24u, 25u, 31u, 32u,
                                    33u, 127u, 128u, 257u, 1024u, 2048u};
       for (unsigned len : lengths) {
-        if (len > count || (budget && len > kMaxGemvRows)) continue;
+        if (len > count || (budget && len > 24)) continue;
         const unsigned offset = count - len;
         auto b = a;
         b.first_position += offset;
@@ -246,6 +247,8 @@ int run(bool timing, bool order) {
       split(0, 33, packed);
       split(0, 257, packed);
       split(253, 257, packed);
+      split(1023 - 16, 33, packed);
+      split(1024 - 16, 33, packed);
       split(2047, max_rows, packed);
       split(4345, 129, packed);
       split(6144 - 32, 33, packed);
@@ -253,6 +256,7 @@ int run(bool timing, bool order) {
       split(4444, 33, packed, 1);
       split(4444, 33, packed, 2);
       split(100088 - 128, 129, packed);
+      split(100858, 41, packed);
       split(depth - 129, 129, packed);
     }
     q.write(std::vector<std::uint16_t>(129 * width, 0));

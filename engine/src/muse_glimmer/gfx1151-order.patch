@@ -32,13 +32,12 @@
                 .gate = attn_gate_ + row * c.QDim(),
 --- a/hip/attention.hip.cpp
 +++ b/hip/attention.hip.cpp
-@@ -678,21 +678,28 @@
+@@ -678,21 +678,31 @@
  }  // namespace
 
 +#include "ordered_attention.hip.hpp"
 +
-+void WholeAttention(const AttentionArgs& a, hipStream_t stream) {
-+  if (TryOrderedAttention(a, stream)) return;
++static void LargeAttention(const AttentionArgs& a, hipStream_t stream) {
 +  const std::uint32_t row_blocks = (a.rows + kWaves - 1) / kWaves;
 +  if (const auto tiles = StagedKvTiles(a)) {
 +    auto staged = a;
@@ -54,6 +53,10 @@
 +    HalfWindowKernel<<<(a.rows * a.kv_heads + kWholeWaves - 1) / kWholeWaves,
 +                       kWholeWaves * kLanes, 0, stream>>>(a);
 +  CheckLaunch("Attention");
++}
++
++void WholeAttention(const AttentionArgs& a, hipStream_t stream) {
++  if (!TryOrderedAttention(a, stream)) LargeAttention(a, stream);
 +}
 +
  void Attention(const AttentionArgs& a, hipStream_t stream) {
@@ -73,6 +76,6 @@
 -      HalfWindowKernel<<<(a.rows * a.kv_heads + kWholeWaves - 1) / kWholeWaves,
 -                         kWholeWaves * kLanes, 0, stream>>>(a);
 -    CheckLaunch("Attention");
-+    WholeAttention(a, stream);
++    LargeAttention(a, stream);
      return;
    }
