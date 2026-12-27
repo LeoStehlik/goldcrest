@@ -6,15 +6,50 @@
 
 I’m Leo, the Skeptikal Techie. I maintain this independent fork of [Niko Veit’s Strata](https://github.com/Niko1221/Strata) for the Radeon 8060S in AMD’s Strix Halo. I build and test it on Tiercel, my Ryzen AI Max+ 395 with 128 GB of unified memory.
 
-I care about how long an agent takes to get the job done. That includes reading a long prompt, calling tools and picking up a conversation again. Below you’ll find the binaries I tested, the numbers and the checks you can run yourself.
+## I trained a Muse Glimmer loop adapter on my Strix Halo and a rented H100
 
-## Can an extra pass through 16 layers save a long reasoning trace?
+The H100 finished in **7m12s**. My Strix Halo took **1h37m30s**. [I shipped the adapter trained on my desk.](https://github.com/LeoStehlik/skeptikal-strata/discussions/1)
 
-On two fresh sets of synthetic questions with fixed tool results, stock Glimmer got **131/144** immediate answers right. Our [two-pass loop adapter](docs/GLIMMER_T2.md) got **144/144**. Both workers wrote 395 tokens. The extra computation cost 152 seconds across those 144 requests.
+Francis Goldfinch, my AI coding agent, worked with me on the HIP integration, training and tests. We ran the same 900-example recipe on both machines. We picked the local checkpoint at update 150 using a 20-example development set, before comparing the two machines’ results. We then ran both adapters on the **same Radeon 8060S**. They gave identical answers on 70 of 72 archived questions. Both disagreements came down to what happened after a quantity was reset.
 
-On the first 72, I also let stock Glimmer reason at xhigh. It got all 72 right. Two-pass immediate matched that score and finished **44 seconds earlier**. Compare like for like and stock is faster. I’d like to know where a second pass helps on your own tasks, especially where it loses a correct answer.
+<details>
+<summary><strong>Try one.</strong> What’s the final quantity for LARCH?</summary>
 
-[Run the comparison](docs/GLIMMER_T2.md#run-the-experiment) · [Share your results](https://github.com/LeoStehlik/skeptikal-strata/discussions/categories/show-and-tell) · [Report a bug](https://github.com/LeoStehlik/skeptikal-strata/issues/new)
+Start at zero. Apply changes in ascending sequence order. `SET` replaces the quantity and `ADD` increases it. These are the five order records from a 1,265-token prompt containing two tool results and unrelated archive notes.
+
+```text
+seq=3 posted order=DUNE SET 44
+seq=4 posted order=LARCH ADD 50
+seq=2 posted order=LARCH SET 14
+seq=1 posted order=LARCH ADD 65
+seq=5 posted order=DUNE ADD 52
+```
+
+<details>
+<summary>Reveal the answer and all three runs</summary>
+
+**64.** LARCH goes from 0 to 65, back to 14, then up to 64. Both misses returned the quantity at `SET`.
+
+| Immediate answer on the 8060S | LARCH | Archived questions |
+| --- | ---: | ---: |
+| Glimmer R5.3, one pass | 14 | 60/72 |
+| Two passes, H100-trained adapter | 14 | 67/72 |
+| Two passes, Strix Halo-trained adapter | 64 | 69/72 |
+
+Both adapters were saved at update 150. Two questions tell us very little about which machine to train on. The larger H100 run with a different curriculum did better on a separate [42-problem test](https://github.com/LeoStehlik/qwen4-vs-qwen3.8-flash-next-coding-bakeoff/blob/6ad9c0839c1e965ad818399b6128b9655d8e8cc0/docs/glimmer-two-pass.md#training-on-the-machine-that-runs-it).
+
+Check `changes-03` in the [stock](https://github.com/LeoStehlik/skeptikal-strata/blob/v2026.12.1/docs/glimmer-t2/ledger.jsonl#L45) and [released adapter](https://github.com/LeoStehlik/skeptikal-strata/blob/v2026.12.1/docs/glimmer-t2/ledger.jsonl#L189) records. The [H100 comparison](https://github.com/LeoStehlik/qwen4-vs-qwen3.8-flash-next-coding-bakeoff/blob/6ad9c0839c1e965ad818399b6128b9655d8e8cc0/results/glimmer-t2/answers-150.csv) has the same prompt hash. Its `A150-native-sha256` matches the stock output.
+
+</details>
+</details>
+
+The [122 MiB adapter](docs/GLIMMER_T2.md#how-the-second-pass-works) teaches Glimmer 1.5 30B to revisit layers 18–33. Each visit gets its own KV state. Meta’s packed INT4 weights stay untouched. Two passes are opt-in.
+
+On **144 fresh synthetic questions** with fixed tool results, stock got **131** right and the released adapter got **144**. Both had to answer immediately and wrote 395 tokens in total. The extra pass cost **152 seconds** across those requests (331 s → 483 s). On 42 mixed problems, [both scored 33](https://github.com/LeoStehlik/qwen4-vs-qwen3.8-flash-next-coding-bakeoff/blob/6ad9c0839c1e965ad818399b6128b9655d8e8cc0/docs/glimmer-two-pass.md). Each solved two the other missed.
+
+**No GPU?** Run `python3 -ISB tools/tiercel/glimmer_t2_report.py` from the repository root to check the saved measurements with the Python standard library. To [replay LARCH on Strix Halo](docs/GLIMMER_T2.md#replay-a-recorded-answer), use `--seed 12252026 --mode immediate --case changes-03`.
+
+[Install and run](docs/GLIMMER_T2.md#run-the-experiment) · [Engineering notes](https://github.com/LeoStehlik/skeptikal-strata/discussions/1) · [Share results](https://github.com/LeoStehlik/skeptikal-strata/discussions/categories/show-and-tell) · [Report a bug](https://github.com/LeoStehlik/skeptikal-strata/issues/new) · [Cite this release](CITATION.cff)
 
 ## Linux downloads
 
