@@ -62,7 +62,7 @@ def check_workers(root):
              Path("tools/tiercel/glimmer_t2_answer.py"), Path("docs/glimmer-t2/serving.json"),
              Path("docs/glimmer-t2/serving-audit.py"), Path("tools/tiercel/glimmer_termination.py"),
              Path("docs/glimmer-t2/termination.jsonl"), Path("docs/glimmer-t2/boundary.json"),
-             Path("tools/tiercel/glimmer_t2_boundary.py")}
+             Path("tools/tiercel/glimmer_t2_boundary.py"), Path("docs/glimmer-t2/systems.json")}
             <= files, "incomplete launcher")
     info = json.loads((root / "BUILD.json").read_text())
     require(info["base_revision"] == BASE and info["model_source"] == GUFO, "different base revision")

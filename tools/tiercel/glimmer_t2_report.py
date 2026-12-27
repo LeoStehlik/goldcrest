@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import math
 import os
 from pathlib import Path
 import runpy
 import statistics
+import struct
 import sys
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -116,6 +118,53 @@ def report(data):
                            'ignoring worker changes', high, adaptive)
 
 
+def systems(data):
+    """Reconcile the direct cold, return and draft controls without loading weights."""
+    ids = data['reference_ids']
+    require(len(ids) == 18 and ids[-1] == 200008, 'retrieval reference size')
+    expected = hashlib.sha256(struct.pack('<18I', *ids)).hexdigest()
+    require(expected == '66e661e49d7796f53a4db676cbaadad1cd2d5ae316587ff7d3665ada81aa6a7c',
+            'retrieval reference changed')
+    require(data['positions'] == [1, 20, 40, 60, 80, 98], 'retrieval positions')
+    labels = ['warm', 'cold', 'away', 'return', 'dispatch-01', 'review-grouping', 'py-gaps']
+    inputs = {}
+    summary = {}
+    for arm in ('stock', 'local150'):
+        t2 = arm == 'local150'
+        reference = {}
+        rates = []
+        for enabled in (0, 1):
+            trial = data['runs'][arm + str(enabled)]
+            require(trial['adapter'] == (SIDE if t2 else None) and trial['visits'] == (68 if t2 else 52),
+                    'wrong worker or adapter')
+            require(trial['binary'] == check.DIGESTS[check.LOOP if t2 else check.STOCK], 'binary differs')
+            require(trial['drafting'] == ('on' if enabled else 'off'), 'draft order')
+            rows = trial['requests']
+            require([r['label'] for r in rows] == labels, 'request order')
+            for r, limit in zip(rows, (4, 96, 4, 96, 4096, 1280, 2048), strict=True):
+                label = r['label']
+                require(r['fresh'] + r['reused'] == r['prompt'], 'prompt accounting')
+                require(r['reused'] == (100088 if label == 'return' else 0), 'cache control')
+                require(inputs.setdefault(label, r['prompt_sha256']) == r['prompt_sha256'], 'different inputs')
+                require(r['termination'] == direct_stop(r['finish'], limit, r['tokens']), 'stop evidence differs')
+                require(r['finish'] in ('eos', 'length') and 0 < r['tokens'] <= limit, 'invalid response')
+                require(0 <= r['accepted'] <= r['offered'] and (enabled or not r['offered']), 'draft counts')
+                require(math.isfinite(r['decode_ms']) and r['decode_ms'] > 0, 'decode duration')
+                if label in ('cold', 'return'):
+                    require(r['prompt_sha256'] == data['input_sha256'] and r['prompt'] == 100088,
+                            'wrong long prompt')
+                    require(r['positions_correct'] == 6 and r['finish'] == 'eos' and
+                            r['sha256'] == expected and r['tokens'] == len(ids), 'retrieval mismatch')
+            for r in rows[4:]:
+                reply = (r['sha256'], r['tokens'], r['finish'])
+                require(r['matches_original'] and reference.setdefault(r['label'], reply) == reply,
+                        'draft changed an answer')
+            count = sum(r['tokens'] for r in rows[4:])
+            rates.append(1000 * count / math.fsum(r['decode_ms'] for r in rows[4:]))
+        summary[arm] = (count, *rates)
+    return summary
+
+
 def worker_args(weights, adapter, draft=True):
     """Verify local archives before launching either research worker."""
     check.check_workers(ROOT)
@@ -216,6 +265,10 @@ def main():
         replay(args, data)
     else:
         report(data)
+        measurements = systems(json.loads(DATA.with_name('systems.json').read_text()))
+        for arm, (n, plain, draft) in measurements.items():
+            print(f'{arm} on three prompts, {n:,} matched IDs. '
+                  f'Decode {plain:.2f} to {draft:.2f} tokens/s with DFlash enabled.')
 
 
 if __name__ == '__main__':

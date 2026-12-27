@@ -141,6 +141,27 @@ python3 -ISB tools/tiercel/glimmer_t2_boundary.py
   --weights "$MODELS" --case varied-2048 --chunk 1536 --out varied.jsonl
 ```
 
+## Can the repeated layers keep their own KV state and use DFlash?
+
+We placed six synthetic station codes at 1%, 20%, 40%, 60%, 80% and 98% of a 100,088-token source-code prompt. After one unrelated turn we requested the same codes in a specified order. For both workers, with drafting on and off, all eight answers matched the same 18 reference IDs. All four cold reads processed 100,088 tokens. All four returns reused every input token.
+
+| DFlash enabled | R5.3 stock | T2 |
+| --- | ---: | ---: |
+| Cold read, tokens/s | 604.54 | 419.16 |
+| Cold request, seconds | 166.54 | 239.93 |
+| Request after switching back, seconds | 1.00 | 1.17 |
+| Worker state at 131,072 context, MiB | 874 | 1,106 |
+| One parked 100K prompt, MiB | 516.23 | 662.41 |
+
+This was one controlled switch per configuration, using existing R5.3 cache behaviour. The [system records](glimmer-t2/systems.json) include an independent drafting comparison on three shorter tasks. In each worker, turning drafting on preserved the entire output sequence and exit on all three. Dividing aggregate generated tokens by aggregate decode time gives the following rates.
+
+| Three short prompts | Matched output IDs | Target alone, tokens/s | With DFlash, tokens/s |
+| --- | ---: | ---: | ---: |
+| R5.3 stock | 2,476 | 15.12 | 64.40 |
+| T2 | 2,427 | 11.31 | 49.89 |
+
+The assistant stayed loaded for both settings. One T2 answer hit its limit of 1,280 tokens in both runs. Matching outputs establish parity for these inputs, including the incomplete answer. These rates exclude prefill and startup.
+
 ## How the second pass works
 
 | Physical layers, zero-based | Visits, zero-based | Weights |

@@ -33,6 +33,24 @@ def records():
                                    prompt_ms=2500, decode_ms=90, wall_s=2.6)
 
 
+class SystemMeasurements(unittest.TestCase):
+    def test_recorded_controls(self):
+        data = json.loads(report.DATA.with_name('systems.json').read_text())
+        result = report.systems(data)
+        self.assertEqual(result['stock'][0], 2476)
+        self.assertEqual(result['local150'][0], 2427)
+
+    def test_independent_gates(self):
+        for label, field, changed in [('cold', 'positions_correct', 5), ('return', 'reused', 100087),
+                                      ('review-grouping', 'sha256', '00' * 32),
+                                      ('py-gaps', 'matches_original', False)]:
+            data = json.loads(report.DATA.with_name('systems.json').read_text())
+            request = next(r for r in data['runs']['local1501']['requests'] if r['label'] == label)
+            request[field] = changed
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                report.systems(data)
+
+
 class T2Tests(unittest.TestCase):
     def setUp(self):
         d = tempfile.TemporaryDirectory()
