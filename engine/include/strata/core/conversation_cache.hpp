@@ -86,6 +86,33 @@ struct ColdPrefillOrder {
     }
 };
 
+// Experimental Qwen4 single-chunk schedule. Splitting a long final batch
+// at a 16-row recurrent tile avoids replaying its entire prefix. Matching
+// the tile alone does NOT prove parity (the expert path can still switch).
+// Keep its checkpoints distinct from the strict, cold-order reader.
+struct AlignedReplay {
+    int64_t end = 0;
+    int64_t base = 0;
+    static constexpr int64_t tile = 16, minimum = 160;
+
+    static AlignedReplay plan(const ColdPrefillOrder& order, int64_t end, int64_t short_read) {
+        const auto base = std::max<int64_t>(0, order.cuts.back());
+        if (order.chunk != 4096 || short_read >= minimum || end <= base ||
+            end - base < 2 * minimum || end > 4096) return {};
+        return {end, base};
+    }
+    int64_t split(int64_t resume) const {
+        // Never subdivide a resumed suffix or label a multi-split history.
+        return end && resume <= base ? base + (end - base - minimum) / tile * tile : -1;
+    }
+    bool accepts(const ColdPrefillOrder& order, int64_t length,
+                 const std::array<int64_t, 4>& mark) const {
+        return end && mark[0] == -1 && length >= base + minimum &&
+               length <= end - minimum && (length - base) % tile == 0 &&
+               std::equal(order.cuts.begin(), order.cuts.end(), mark.begin() + 1);
+    }
+};
+
 struct ConversationCheckpoint {
     std::vector<int32_t> ids;
     std::vector<ConversationImageKey> imgs;

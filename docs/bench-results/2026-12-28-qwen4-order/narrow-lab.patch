@@ -1,0 +1,220 @@
+--- a/engine/include/strata/core/conversation_cache.hpp
++++ b/engine/include/strata/core/conversation_cache.hpp
+@@ -4,7 +4,6 @@
+
+ #include "strata/core/ckpt_cow.hpp"
+ #include "strata/core/conversation_buffer.hpp"
+-#include "strata/core/conversation_image_key.hpp"
+
+ #include <algorithm>
+ #include <array>
+@@ -52,6 +51,12 @@
+     return v != nullptr && v[0] == '1' && v[1] == '\0';
+ }
+
++struct ConversationImageKey {
++    int64_t start = 0;
++    uint64_t hash = 0;
++    bool operator==(const ConversationImageKey&) const = default;
++};
++
+ // A prefill ending at the same token can have used different kernel
+ // shapes. A restored prefix must have the cold read's complete history
+ // of turn cuts, and must end at one of its natural chunk boundaries.
+@@ -93,12 +98,12 @@
+ struct AlignedReplay {
+     int64_t end = 0;
+     int64_t base = 0;
+-    static constexpr int64_t tile = 16, minimum = 160;
++    static constexpr int64_t tile = 16, minimum = 8;
+
+     static AlignedReplay plan(const ColdPrefillOrder& order, int64_t end, int64_t short_read) {
+         const auto base = std::max<int64_t>(0, order.cuts.back());
+-        if (order.chunk != 4096 || short_read >= minimum || end <= base ||
+-            end - base < 2 * minimum || end > 4096) return {};
++        if (order.chunk != 4096 || short_read >= 160 || end <= base ||
++            end - base < 512 || end > 4096) return {};
+         return {end, base};
+     }
+     int64_t split(int64_t resume) const {
+--- a/engine/src/program/generate.cpp
++++ b/engine/src/program/generate.cpp
+@@ -28484,6 +28484,7 @@
+                                      "whole prompt through the batched path, none of it through the verify windows\n");
+             }
+             auto windows_ok = [&](int64_t a, int64_t b) -> bool {
++                if (replay.end && a > replay.base && b == replay.end) return false;
+                 if (no_short || b - a > req_short_read) return false;
+                 if (sp.embd_rows != nullptr)
+                     for (int64_t i = a; i < b; ++i)
+--- a/engine/src/prefill/prefill.cpp
++++ b/engine/src/prefill/prefill.cpp
+@@ -1192,7 +1192,7 @@
+ #if defined(__HIPCC__)
+     return 0;
+ #else
+-    return 33;
++    return 0;
+ #endif
+ }
+ inline bool bf16x2_hc(bool f16_io) { return bf16x2_mode(f16_io) == 1; }
+@@ -6129,30 +6129,35 @@
+                 if (SB <= 0) { err = "prefill PLE: scratch region too small for one token"; return false; }
+                 for (int64_t s0 = 0; s0 < T; s0 += SB) {
+                     const int64_t nb = std::min(SB, T - s0);
++                    const int64_t nb1 = nb==T && T<64 && std::getenv("Q4LAB_PLE") && ple_batch_size(96,m.region_bytes,per_token,ple_cap)==96 ? 96 : nb;
+                     uint8_t* q = m.region;
+                     auto carve_f = [&](size_t n) { float* p = (float*) q; q += (n * 4 + 255) & ~(size_t) 255; return p; };
+-                    float* key = carve_f((size_t) nb * HD);
+-                    float* qn = carve_f((size_t) nb * HD);
+-                    float* gated = carve_f((size_t) nb * HD);
+-                    float* val = carve_f((size_t) nb * N);
+-                    float* gate = carve_f((size_t) nb * 4);
+-                    uint16_t* e16 = (uint16_t*) carve_f((size_t) nb * N / 2);
+-                    uint16_t* e16_lo = bf16x2(m.f16_io) ? (uint16_t*) carve_f((size_t) nb * N / 2) : nullptr;
++                    float* key = carve_f((size_t) nb1 * HD);
++                    float* qn = carve_f((size_t) nb1 * HD);
++                    float* gated = carve_f((size_t) nb1 * HD);
++                    float* val = carve_f((size_t) nb1 * N);
++                    float* gate = carve_f((size_t) nb1 * 4);
++                    uint16_t* e16 = (uint16_t*) carve_f((size_t) nb1 * N / 2);
++                    uint16_t* e16_lo = bf16x2(m.f16_io) ? (uint16_t*) carve_f((size_t) nb1 * N / 2) : nullptr;
++                    if(nb1>nb) {
++                        cudaMemsetAsync(e16 + nb*N,0,(nb1-nb)*N*2,m.cs);
++                        if(e16_lo)cudaMemsetAsync(e16_lo + nb*N,0,(nb1-nb)*N*2,m.cs);
++                    }
+                     const float* emb = m.ple_emb + s0 * N;
+                     if (pw.key_bf16 != nullptr) {
+                         to_bf16(emb, e16, nb * N, m.cs, e16_lo);
+-                        m.gemm.bf16(e16, pw.key_bf16, key, nb, HD, N);
+-                        if (e16_lo) m.gemm.bf16(e16_lo, pw.key_bf16, key, nb, HD, N, 0, 1.0f);
++                        m.gemm.bf16(e16, pw.key_bf16, key, nb1, HD, N);
++                        if (e16_lo) m.gemm.bf16(e16_lo, pw.key_bf16, key, nb1, HD, N, 0, 1.0f);
+                     } else if (strata::core::r9700_pf_fast() && !e16_lo && m.gemm.w16_bf16_cached(pw.key_native_data)) {
+                         to_bf16(emb, e16, nb * N, m.cs, nullptr);
+-                        m.gemm.native(e16, pw.key_native_type, pw.key_native_data, key, nb, HD, N, 0, 0.0f, 0, e16);
++                        m.gemm.native(e16, pw.key_native_type, pw.key_native_data, key, nb1, HD, N, 0, 0.0f, 0, e16);
+                     } else {
+                         to_f16(emb, e16, nb * N, m.cs);
+-                        m.gemm.native(e16, pw.key_native_type, pw.key_native_data, key, nb, HD, N);
++                        m.gemm.native(e16, pw.key_native_type, pw.key_native_data, key, nb1, HD, N);
+                         to_bf16(emb, e16, nb * N, m.cs, e16_lo);
+                     }
+-                    m.gemm.bf16(e16, pw.value_bf16, val, nb, N, N);
+-                    if (e16_lo) m.gemm.bf16(e16_lo, pw.value_bf16, val, nb, N, N, 0, 1.0f);
++                    m.gemm.bf16(e16, pw.value_bf16, val, nb1, N, N);
++                    if (e16_lo) m.gemm.bf16(e16_lo, pw.value_bf16, val, nb1, N, N, 0, 1.0f);
+                     if (use_r16) r16_to_f32(m.Rb16 + s0 * D, m.R + s0 * D, nb * D, m.cs);
+                     try {
+                         strata::kernels::native_ple_postops_batch(key, m.R + s0 * D, val, ss.ple.hist, pw, qn, gated,
+@@ -6248,9 +6253,13 @@
+                     break;
+                 }
+                 // the xn16 token stride of this chunk (the writers of both halves and of the fused write-backs use it)
+-                const int64_t ldx = hc_pad() && T >= std::max<int64_t>(pf_switch_min_t(), 64) && !gr_unfused() &&
++                const int64_t labpad = std::getenv("Q4LAB_PAD")?std::atoi(std::getenv("Q4LAB_PAD")):0;
++                const int64_t padT = labpad<=m.T && labpad>T && T<64 ? labpad : T;
++                const int64_t dT = std::getenv("Q4LAB_DPAD") ? padT : T;
++                const int64_t ldx = hc_pad() && T >= std::max<int64_t>(pf_switch_min_t(), 1) && !gr_unfused() &&
+                                             !m.xn16_lo ? D + XN_PAD : D;
+                 const bool xf16 = m.xn_f16 && !m.xn16_lo && ldx == D;   // xn16 holds FP16 (its writers and readers below)
++                if(dT>T)cudaMemsetAsync(m.xn16+T*ldx,0,(dT-T)*ldx*2,m.cs);
+                 bool tap_bf16 = false;
+                 // ---- the hyper-connection read of this half
+                 const char* pre = half == 0 ? "hc_attn_" : "hc_ffn_";
+@@ -6339,7 +6348,7 @@
+                 }
+ #endif
+                 if (!hdown_silu) {
+-                    if (!hcd && !hdown && !bf16_proj(m.gemm, wd, m.xn16, m.lo, T, sd, err, 0, m.xn16_lo, ldx != D ? ldx : 0, m.cs, xf16)) return false;
++                    if (!hcd && !hdown && !bf16_proj(m.gemm, wd, m.xn16, m.lo, dT, sd, err, 0, m.xn16_lo, ldx != D ? ldx : 0, m.cs, xf16)) return false;
+                     gr_silu(m.lo, m.lo16, T, m.cs, m.lo16_lo);
+                 }
+                 pt.mark(kPfHcUp, cs);
+@@ -6606,7 +6615,7 @@
+ #endif
+                     pt.mark(kPfGdnConv, cs);   // "gdn" is the projections in; the rest on their own lines
+                     gdn_gates(m.ab, (const float*) wdt->data, (const float*) wsa->data, m.gate, m.beta, T, m.cs);
+-                    const int64_t ld_y = pf_pad() && T >= std::max<int64_t>(pf_switch_min_t(), 64) ? ZV + ZV_PAD : 0;
++                    const int64_t ld_y = pf_pad() && T >= std::max<int64_t>(pf_switch_min_t(), 1) ? ZV + ZV_PAD : 0;
+                     bool fused_gdn = false;
+                     bool gdn_y_bf16 = false;
+ #if defined(STRATA_USE_HIP)
+@@ -7108,7 +7117,7 @@
+                     // decode kernel, 32 queries at a time (K8V4 runs the tensor kernel's mode 3: INT8 K,
+                     // V dequantized from its q4_0 blocks to fp16 at gather)
+                     static const bool old_attn = std::getenv("STRATA_PROMPT_ATTN_OLD") != nullptr;
+-                    const int64_t ld_a = pf_pad() && T >= std::max<int64_t>(pf_switch_min_t(), 64) ? ZV + ZV_PAD : 0;
++                    const int64_t ld_a = pf_pad() && T >= std::max<int64_t>(pf_switch_min_t(), 1) ? ZV + ZV_PAD : 0;
+                     bool qsa_o_bf16 = false;
+ #ifdef STRATA_WITH_LOOP
+                     bool* const qsa_o_bf16_ptr = (!loop_on && ld_a == 0) ? &qsa_o_bf16 : nullptr;
+@@ -7229,7 +7238,8 @@
+                     if (rsh_cat_done) {
+                         route(m.Dm, m.ids, m.w, T, m.g->n_expert, m.cs, rsh_ld);
+                     } else {
+-                        if (!bf16_proj(m.gemm, wr, m.mixed_bf, m.logits, T, v.name("ffn_gate_inp.weight"), err, 0, m.mixed_bf_lo)) return false;
++                        if(padT>T)cudaMemsetAsync(m.mixed_bf+T*N,0,(padT-T)*N*2,m.cs);
++                        if (!bf16_proj(m.gemm, wr, m.mixed_bf, m.logits, padT, v.name("ffn_gate_inp.weight"), err, 0, m.mixed_bf_lo)) return false;
+ #ifdef STRATA_WITH_LOOP
+                         if (loop_on) strata::kernels::loop_lora_add(m.mixed, (int) N, m.logits, (int) m.g->n_expert, pass, l, strata::kernels::LoopTarget::kMoeGate, (int) T, m.cs);
+ #endif
+--- a/engine/src/prefill/kernels.cu
++++ b/engine/src/prefill/kernels.cu
+@@ -3605,7 +3605,7 @@
+ // FP32 scratch of the other kernels (T x 6144 floats), holds T and P (1 KB per chunk and value head: T x 3 KB).
+ bool gdn_rec_wmma(float* state, const float* h, const float* gate, const float* beta, const float* z, const float* gamma,
+                   float eps, float* y, uint16_t* y16, int64_t T, cudaStream_t s, int64_t ld16) {
+-    if (T < kGdnWmmaMin || ld16 % 8 != 0) return false;   // the rows are stored 16 bytes at a time
++    if (T < (std::getenv("Q4LAB_SCAN") ? 8 : kGdnWmmaMin) || ld16 % 8 != 0) return false;   // the rows are stored 16 bytes at a time
+     // A layer-split worker can change devices: a process-wide answer for the first card can launch a trapping
+     // gfx11 kernel on a later gfx12 card.  Cache only the current thread's last device, as properties are not cheap.
+     static thread_local int last_device = -1;
+@@ -5907,7 +5907,7 @@
+ }
+ void gdn_conv(float* history, const float* qkv, const float* conv_w, float* h, int64_t T, float eps, void* stream) {
+     static const bool serial = std::getenv("STRATA_GDN_CONV_SERIAL") != nullptr;   // the old walk (A/B)
+-    if (serial || T <= CONV_TILE) {
++    if (serial || (T <= CONV_TILE && (T<4 || !std::getenv("Q4LAB_TILED")))) {
+         gdn_conv_kernel<<<C / 128, 128, 0, (cudaStream_t) stream>>>(history, qkv, conv_w, h, T);
+     } else {
+         static const int env_mode = [] {
+--- a/engine/src/prefill/gemm.cu
++++ b/engine/src/prefill/gemm.cu
+@@ -1762,9 +1762,24 @@
+     static const int64_t pf_min_t = [] { const char* v = std::getenv("STRATA_PF_SWITCH_MIN_T"); return v ? (int64_t) std::atoll(v) : (int64_t) 0; }();
+     // (strata_pf_padded_gemm_available(): the CURRENT device runs the padded gfx11 product.  On a gfx1151 + gfx1201 split the process-wide switch
+     // is on for both stages; the gfx12 stage would dequantize the weight padded, find no product, and do it again unpadded below.)
+-    if (pad_on && pf_on && T >= pf_min_t && T >= 64 && N >= 512 && K % 32 == 0 && N * (K + 64) <= scratch_elems_ &&
++    if (pad_on && pf_on && T >= pf_min_t && T >= (std::getenv("Q4LAB_SMALL")?1:64) && N >= 512 && K % 32 == 0 && N * (K + 64) <= scratch_elems_ &&
+         strata_pf_padded_gemm_available()) {
+         const int64_t ldw = K + 64;
++        if (std::getenv("Q4LAB_KEEP") && !side_scratch_ && ggml_type==8) {
++            uint16_t *cw=nullptr;
++            for (auto& e:w16_) if (e.p==W_blocks && e.type==ggml_type && e.n==N && e.k==-ldw) {cw=e.d;break;}
++            const int64_t bytes=N*ldw*2;
++            if (!cw && w16_used_+bytes<(6ll<<30)){
++                size_t freeB=0,totalB=0;
++                if(cudaMemGetInfo(&freeB,&totalB)==cudaSuccess && freeB>size_t(bytes)+(20ull<<30) &&
++                   cudaMalloc((void**)&cw,bytes)==cudaSuccess) {
++                    if (strata::kernels::dequant_f16_ld(ggml_type,W_blocks,0,N,K,ldw,cw,stream_)){
++                        w16_.push_back({W_blocks,ggml_type,N,-ldw,cw,false}); w16_used_+=bytes;
++                    }else{(void)cudaFree(cw);cw=nullptr;}
++                }else{(void)cudaGetLastError();cw=nullptr;}
++            }
++            if (cw && strata_pf_gemm_f16_ld(X,ldx>0?ldx:K,cw,ldw,Y,T,N,K,ldy,beta,stream_)) return;
++        }
+         if (strata::kernels::dequant_f16_ld(ggml_type, W_blocks, 0, N, K, ldw, scratch_, stream_) &&
+             strata_pf_gemm_f16_ld(X, ldx > 0 ? ldx : K, scratch_, ldw, Y, T, N, K, ldy, beta, stream_)) {
+             return;
+--- a/engine/src/prefill/wmma_gemm.cu
++++ b/engine/src/prefill/wmma_gemm.cu
+@@ -702,7 +702,7 @@
+
+ bool strata_pf_gemm_f16_ld(const uint16_t* X, int64_t ldx, const uint16_t* W, int64_t ldw, float* Y, int64_t T,
+                            int64_t N, int64_t K, int64_t ldy, float beta, void* stream) {
+-    if (!X || !W || !Y || T < 64 || N < 512 || K % pfg::BK != 0 || K < pfg::BK) return false;
++    if (!X || !W || !Y || T < (std::getenv("Q4LAB_SMALL")?1:64) || N < 512 || K % pfg::BK != 0 || K < pfg::BK) return false;
+     if (beta != 0.0f && beta != 1.0f) return false;
+     if (ldy <= 0) ldy = N;
+     if (ldx < K || ldw < K || ldx % 8 != 0 || ldw % 8 != 0 || ldx > (1LL << 30) || ldw > (1LL << 30)) return false;

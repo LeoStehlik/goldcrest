@@ -18775,6 +18775,9 @@ int main(int argc, char** argv) {
         };
         StageThreads ckpt_threads;   // STRATA_CKPT_THREADS: the later stages' parts of a checkpoint (started on first use)
         strata::core::ColdPrefillOrder cold_order;
+        // The prefill progress callback can save the cut before the request
+        // loop reaches it. Stamp the state at creation in either path.
+        int64_t tile_at = -1;
         auto checkpoint_at = [&](int64_t L, std::vector<ConvCheckpoint>* parts = nullptr, bool as_tail = false) -> bool {
             ckpt_why.clear();
             if (o.prompt_cache <= 0 || L < 1) return true;
@@ -18788,6 +18791,10 @@ int main(int argc, char** argv) {
             if (parts == nullptr && ckpt_pool.on()) (c.gdn.empty() ? ck_fresh : ck_from_pool)++;
             if (parts == nullptr) pool_topup();   // the next save finds one ready (between requests only)
             c.prefill_order = cold_order.stamp(L);
+            if (L == tile_at) {
+                c.prefill_order[0] = -1;
+                std::copy(cold_order.cuts.begin(), cold_order.cuts.end(), c.prefill_order.begin() + 1);
+            }
             c.ids.assign(cur.begin(), cur.begin() + L);
             c.imgs = imgs_below(req_imgs, L);
             if (parts != nullptr) {
@@ -26707,7 +26714,7 @@ int main(int argc, char** argv) {
             static const bool ordered_env = [] {
 #if defined(STRATA_HALO_Q4_BUILD) && defined(STRATA_Q4_OPT) && defined(STRATA_USE_HIP)
                 const char* e = std::getenv("STRATA_HALO_Q4_ORDERED");
-                return e && std::strcmp(e, "cold") == 0 && strata::core::halo_q4_active();
+                return e && (std::strcmp(e, "cold") == 0 || std::strcmp(e, "tile-lab") == 0) && strata::core::halo_q4_active();
 #else
                 return false;
 #endif
@@ -26716,6 +26723,7 @@ int main(int argc, char** argv) {
                                  req_imgs.empty() && req_pin == 0 && !o.prefill_auto && stages.empty() &&
                                  o.prompt_cache > 0 && o.turn_token >= 0 && o.prefill_chunk > 0;
             cold_order = {};
+            tile_at = -1;
             std::array<int64_t, 3> cold_splits{};
             if (ordered) {
                 // Compute the ordinary checkpoint-enabled cold plan even when
@@ -26725,7 +26733,15 @@ int main(int argc, char** argv) {
                 cold_order.cuts = cold_splits;
                 std::sort(cold_order.cuts.begin(), cold_order.cuts.end());
             }
+            static const bool tile_lab = [] {
+                const auto* e = std::getenv("STRATA_HALO_Q4_ORDERED");
+                return e && std::strcmp(e, "tile-lab") == 0;
+            }();
+            const auto replay = tile_lab && ordered && req_ckpt && o.conversation_cache_mib == 0
+                ? strata::core::AlignedReplay::plan(cold_order, n - 1, o.short_read)
+                : strata::core::AlignedReplay{};
             auto admissible = [&](const ConvCheckpoint& c, bool live_state) {
+                if (!live_state && replay.accepts(cold_order, (int64_t)c.ids.size(), c.prefill_order)) return true;
                 return !ordered || (!live_state && cold_order.compatible(
                     (int64_t) c.ids.size(), n - 1, o.short_read, c.prefill_order));
             };
@@ -30805,6 +30821,8 @@ int main(int argc, char** argv) {
                                  "%lld)\n", (long long) req_pin, (long long) read_from);
             }
             std::vector<int64_t> cuts = {reread_to, root_at, message_at, turn_at, n - 1};
+            tile_at = reread_to > 0 ? -1 : replay.split(read_from);
+            if (tile_at > 0) cuts.insert(cuts.end() - 1, tile_at);
             if (pin_at >= 0) {
                 cuts.push_back(pin_at);
                 std::sort(cuts.begin(), cuts.end());   // the skipped -1s first, n - 1 still last
@@ -30942,7 +30960,7 @@ int main(int argc, char** argv) {
                     break;
                 }
                 at = to;
-                if ((!ordered || req_ckpt) && (to == turn_at || to == root_at || to == message_at || to == pin_at) &&
+                if ((!ordered || req_ckpt) && (to == turn_at || to == root_at || to == message_at || to == pin_at || to == tile_at) &&
                     !checkpoint_at(to, nullptr, to == message_at && to != turn_at && to != root_at && to != pin_at)) {   // the tail kind leaves first
                     if (!ckpt_why.empty() || !checkpoint_failure_is_survivable()) {   // #3350: only an unwell GPU ends the request
                         std::printf("ERR saving a conversation checkpoint failed%s\n", ckpt_why.c_str());

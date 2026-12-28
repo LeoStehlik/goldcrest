@@ -32,3 +32,36 @@ Use the Qwen4 Q8_0 and BF16 PLE profile on Strix Halo, INT8 KV, MTP spec 3 with 
 All 17 fresh versus repeat first-score dumps matched byte for byte on the final diagnostic build, covering 4,221,440 FP32 values. Fourteen repeat requests restored a partial checkpoint and three restarted from zero. The same 141 generated IDs matched the original fresh worker.
 
 The original 4,097-token test used two slots and 16,384 context, with saving enabled and disabled in separate fresh processes. Both now match the earlier checkpoint-enabled result, including the incorrect answer 47 instead of 86. Keep that failure visible. No changes were made to the attention kernels. Do not infer safety for image requests, pinning, spill, multi-slot execution or different context bands from these tests.
+
+## Latency follow-up on 28 December
+
+The first target was a median repeat prefill of 100 ms while reproducing the released fresh calculation. No tested candidate met it. The strict arm here uses the earlier instrumented run (835.7 ms). The earlier timing-only number was 850.8 ms. All rows below except the final timing control include first-score capture.
+
+| Worker | Median repeat | ID matches | Top-five trace matches | First score vector matches | All 17 primers and repeats |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Released | 157.4 ms | 10 | 0 | 0 | 20.88 s |
+| Strict | 835.7 ms | 17 | 17 | 17 | 32.14 s |
+| Aligned, minimum 160 rows | 251.2 ms | 17 | 17 | 17 | 27.63 s |
+| Narrow, custom down projection | 156.3 ms | 17 | 17 | 17 | 25.15 s |
+| Narrow, padded projection | 149.3 ms | 17 | 17 | 17 | 24.84 s |
+| Padded without score file I/O | 148.9 ms | 17 | 17 | N/A | 24.92 s |
+
+The reference is the released worker's fresh run for each of the 17 matched prompts. The new capture covers all 17 full first-token FP32 score vectors, including the three fixed follow-ups. Later steps compare the emitted top five and IDs, 141 IDs in total. The instrumented narrow custom projection bypassed the normal per-shape check in the isolated lab. That bypass is excluded from the patch. The padded worker uses the library projection on the narrow shapes.
+
+The 14 ordinary appends replayed 24 to 39 rows from a boundary aligned to the recurrent scan's 16-row grid. When the original turn cut changed, the worker reread the entire prompt. That happened three times. Those reads took 807.6, 1205.2 and 781.0 ms. Cold prefill median rose from 980.3 to 1182.0 ms. The padded arm retains temporary FP16 copies of padded Q8 dense weights with a 6 GiB limit and a 20 GiB free memory check before allocation. The worker did not reserve the entire limit. This comparison measures worker prefill, including the extra cost of preparing a reuse point. It excludes generation and client transport.
+
+### Reproducing the experiments
+
+Use the earlier replay procedure. The default engine has no new behaviour. For the integrated lab schedule use STRATA_HALO_Q4_ORDERED=tile-lab, 4096-row batches and no conversation parking. The split is restricted to the first 4096 tokens. The checkpoint carries the previous turn geometry. Reject a changed cut, a narrow remainder or an unmarked state. Do not mix the resulting checkpoints with the strict arm. Matching a finite set does not prove that the two shapes give identical scores on every input.
+
+The narrower research variant is kept separately as [narrow-lab.patch](narrow-lab.patch). It targets an isolated build of this worktree. The tests used the corresponding pinned engine with diagnostic hooks. The patch excludes the probes, the rejected small-wave variant and the unchecked custom projection. The patch has been checked for applicability. It has not been rebenchmarked as a clean rebuild. It changes short-batch arithmetic and the weight cache. Do not use it as a general worker or on unrelated models. Use the same Qwen4 profile and the following environment for the padded variant only.
+
+```sh
+export STRATA_HALO_Q4_ORDERED=tile-lab STRATA_I8_FEWROWS=1
+export Q4LAB_PAD=96 Q4LAB_DPAD=1 Q4LAB_PLE=1 Q4LAB_SMALL=1
+export Q4LAB_KEEP=1 Q4LAB_SCAN=1 Q4LAB_TILED=1
+```
+
+A short suffix can cross several numerical boundaries. The grouped expert path rounds its input scales to FP16 while the longer INT8 path uses FP32 scales. Below 64 rows the recurrent calculation can switch to a different scan. The lab variant also keeps the wide-batch projection order for the router, PLE and hyper-connections. Added rows are scratch for independent matrix products only. Real token counts still determine attention and recurrent state.
+
+The padded and pilot workers both matched all ten additional first-score vectors. The released worker matched six first IDs and zero full vectors. Padded repeat median was 149.9 ms and all ten primer and repeat pairs took 12.86 seconds versus 12.01 on the release. The additional ten inputs use varied synthetic fillers with 1 to 79 appended IDs. They test one output token each. See [inputs](variation-inputs.json) and [results](variation.json). The 160-row pilot on these inputs used the exploratory split driver before integration. To check the recorded [main comparison](latency.json), run `python3 tools/tiercel/qwen4_latency.py` from the repository root.
