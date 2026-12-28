@@ -1,5 +1,9 @@
 # Qwen4 prompt order on gfx1151
 
+**[2026.12.3 preview](../../QWEN4_ORDER.md)** · [17 release pairs](release.json) · [10 additional inputs](release-variation.json) · [RAM returns](parked.json)
+
+The lab notes below predate the final worker. Use the preview launcher for the release. The diagnostic patch and lab variables apply only to the experiments.
+
 28 December 2026. Local engineering experiment. The opt-in reference retains the default checkpoint-enabled cold calculation for the tested requests. It detects a changing prefill schedule and can reject otherwise valid cache hits. It leaves released defaults unchanged.
 
 The tested worker is based on engine 027fa4393 from Qwen4 R2.1, with the same patch carried forward onto the local fork. The branch also has newer image-handling changes. All GPU results below were collected on the pinned engine with text input. See [the original first-read test](../2026-12-27-qwen-first-read/README.md) for the separate Qwen4 controls.

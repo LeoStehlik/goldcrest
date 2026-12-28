@@ -1,5 +1,9 @@
 # Skeptikal Strata for AMD Strix Halo
 
+**[Skeptikal Strata 2026.12.3 · Qwen4 prompt replay preview](https://github.com/LeoStehlik/skeptikal-strata/releases/tag/v2026.12.3)** · [Install and measurements](docs/QWEN4_ORDER.md)
+
+Qwen4 matched fresh reads on 17/17 short replay tests, up from 10/17. Median repeat prefill was 149 ms. Changed turn boundaries triggered three full reads, raising total primer and repeat time by 19%.
+
 **[Skeptikal Strata 2026.12.2 · Glimmer 1.5 for Strix Halo](https://github.com/LeoStehlik/skeptikal-strata/releases/tag/v2026.12.2)** · [Install](docs/GLIMMER_ORDER.md#install) · [Two-pass adapter on Hugging Face](https://huggingface.co/skeptikaltechie/Muse-Glimmer-1.5-30B-INT4-Two-Pass-Loop-Adapter)
 
 [**Qwen downloads**](https://github.com/LeoStehlik/skeptikal-strata/releases/tag/skeptikal-techie-v0.2.34-gfx1151-r2.2) · [**Glimmer R5.3**](https://github.com/LeoStehlik/skeptikal-strata/releases/tag/skeptikal-techie-v0.2.34-glimmer-1.5-gfx1151-r5.3) · [Qwen setup](docs/SKEPTIKAL_TECHIE.md#runtime) · [Glimmer setup](docs/GLIMMER_ORDER.md#install) · [Local LLM Coding Bake-off](https://github.com/LeoStehlik/local-llm-coding-bakeoff)
@@ -57,7 +61,7 @@ We also ran two SQLite tickets, a blind WrenLore review and a member picker chan
 
 ## Linux downloads
 
-Qwen4 and Flash-Next are stable. Muse Glimmer 1.5 is a preview. You supply the model weights and ROCm runtime. We test on Linux x86-64, Radeon 8060S (gfx1151).
+Qwen R2.2 remains stable. Qwen4 2026.12.3 and Muse Glimmer 1.5 are previews. You supply the model weights and ROCm runtime. We test on Linux x86-64, Radeon 8060S (gfx1151).
 
 | Linux download | Model | What's enabled |
 | --- | --- | --- |

@@ -18216,6 +18216,42 @@
    "retired_in": ""
   },
   {
+   "name": "STRATA_HALO_Q4_ORDERED",
+   "backends": [
+    "hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/program/generate.cpp",
+     "line": 26717,
+     "backend": "hip",
+     "fn": "getenv"
+    },
+    {
+     "file": "engine/src/program/generate.cpp",
+     "line": 26738,
+     "backend": "hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "string",
+   "default_state": null,
+   "code_default": "off",
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [
+    "docs/QWEN4_ORDER.md:5"
+   ],
+   "status": "opt-in",
+   "owner": "gpu-strixhalo-q4",
+   "note": "Qwen4 gfx1151 replay policy. cold enforces the fresh prefill schedule. padded also allows aligned tail replay. The 2026.12.3 package selects padded.",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
    "name": "STRATA_HALO_Q4_PACK",
    "backends": [
     "cuda-hip"

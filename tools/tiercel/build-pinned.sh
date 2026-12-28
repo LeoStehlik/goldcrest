@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Build the engine pinned in the selected Skeptikal Techie package.
 set -euo pipefail
-if [[ $# -lt 2 || ( $1 != qwen4-q8-bf16 && $1 != flash-next-t2 ) ]]; then
-    echo "Usage: $0 qwen4-q8-bf16|flash-next-t2 NEW_BUILD_DIR [additional CMake options ...]" >&2
+if [[ $# -lt 2 || ( $1 != qwen4-q8-bf16 && $1 != qwen4-order && $1 != flash-next-t2 ) ]]; then
+    echo "Usage: $0 qwen4-q8-bf16|qwen4-order|flash-next-t2 NEW_BUILD_DIR [additional CMake options ...]" >&2
     exit 2
 fi
 : "${ROCM_PATH:?set ROCM_PATH to the ROCm SDK root}"
@@ -13,8 +13,8 @@ from pathlib import Path
 import sys
 root = Path(sys.argv[1])
 sys.path.insert(0, str(root / "tools/tiercel"))
-from maintenance_check import FLASH_SOURCE, Q_SOURCE
-print(FLASH_SOURCE if sys.argv[2] == "flash-next-t2" else Q_SOURCE)
+from maintenance_check import FLASH_SOURCE, Q_SOURCE, ORDER_SOURCE
+print(ORDER_SOURCE if sys.argv[2] == "qwen4-order" else FLASH_SOURCE if sys.argv[2] == "flash-next-t2" else Q_SOURCE)
 PYMETA
 )
 git -C "$root" cat-file -e "$rev^{commit}" || { echo "Fetch the tag with full history first." >&2; exit 1; }

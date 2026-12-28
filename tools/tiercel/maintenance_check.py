@@ -21,6 +21,8 @@ FLASH = "6f0a25857de7fddeff3e8acf1cb9e3cc46305cdb96b4396fd3da04c110dd4c54"
 FLASH_SOURCE = "d643f3e485723edc14c16d8d53af200aedc077af"
 GLIMMER = "3f6789f7f641da516bd29ceb923b461996c5282ba0f403aa087c6a30a68d1c01"
 NATIVE = "6bd448028c0390f40f7aa8a0514758ad1d42964c5b5d02669cad0ae947aa3791"
+ORDER_SOURCE = "865b40578e2ef070308b92182b75a6d061690e28"
+ORDER_BINARY = "d5e10b15eff38c6ff08f379e5333a7f301a32d53070c76b5bf9e31b9358d1ac4"
 Q_SOURCE = "027fa4393a3d00d089a2e84ecd2ea1702274fc77"
 G_SOURCE = "8be7a73e85d556ea2e3582a8a8f5421fbbf48f2a"
 G52_SOURCE = "3dd34d9d1d9389c81460211bc4edb6700811d42b"
@@ -56,6 +58,12 @@ def qwen_manifest(root, name, source):
     return dict(b, revision="r2.2", control_source=source)
 
 
+def order_manifest(root, source):
+    b = qwen_manifest(root, "qwen4-q8-bf16", source)
+    b["launch"]["env"]["STRATA_HALO_Q4_ORDERED"] = "padded"
+    return dict(b, revision="2026.12.3", engine_source=ORDER_SOURCE, binary_sha256=ORDER_BINARY)
+
+
 def package(root, expected_source=None):
     """Check release identities. Check the external archive checksum before extracting it."""
     b = json.loads((root / "BUILD.json").read_text(encoding="utf-8"))
@@ -63,7 +71,10 @@ def package(root, expected_source=None):
     check(re.fullmatch(r"[a-f0-9]{40}", source), "invalid Control revision")
     if expected_source is not None:
         check(source == expected_source, "unexpected Control revision")
-    if revision == "r2.2":
+    if revision == "2026.12.3":
+        check(b == order_manifest(root, source), "changed Qwen4 replay profile")
+        workers = [("strata", "binary_sha256", ORDER_BINARY)]
+    elif revision == "r2.2":
         reference = qwen_manifest(root, b["build"], source)
         check(b == reference, "changed R2.2 profile")
         workers = [("strata", "binary_sha256", reference["binary_sha256"])]
@@ -261,7 +272,7 @@ def main():
         sys.path.insert(0, str(CONTROL))
         if result.get("revision") not in ("r5.1", "r5.2", "r5.3"):
             result["qwen4"] = xml_cases()
-        if result.get("revision") not in ("r2.1", "r2.2"):
+        if result.get("revision") not in ("r2.1", "r2.2", "2026.12.3"):
             result["glimmer"] = glimmer_cases()
         # Server logs go to the terminal, leaving one JSON document on stdout.
         with contextlib.redirect_stdout(sys.stderr):

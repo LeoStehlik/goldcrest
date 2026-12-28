@@ -84,6 +84,9 @@ def cli(meta):
     else:
         p.add_argument("--ple", type=Path, required=True, help="separate BF16 engram GGUF")
         p.add_argument("--mtp", type=Path, required=True, help="native Qwen4 MTP directory")
+        if meta.get("revision") == "2026.12.3":
+            p.add_argument("--replay", choices=("padded", "cold", "off"), default="padded",
+                           help="Qwen4 replay schedule. Use off for the R2 reuse policy.")
         p.add_argument("--hc-inject", choices=("exact", "library", "verify"),
                        help="Qwen4 HC projection: guarded fast path (default), library, or compare every eligible call")
         p.add_argument("--hc-down", choices=("exact", "library", "verify"),
@@ -126,6 +129,10 @@ def agent_settings(cfg, a):
 
 def policy_settings(cfg, a):
     """The launcher clears inherited engine settings. Apply explicit options to this profile only."""
+    if getattr(a, "replay", None):
+        cfg["env"]["STRATA_HALO_Q4_ORDERED"] = a.replay
+        if a.persist_conversations and a.replay != "off":
+            raise SystemExit("SSD persistence needs --replay off")
     if getattr(a, "loop_vhead_order", None):
         cfg["env"]["STRATA_LOOP_VHEAD_ORDER"] = a.loop_vhead_order
     for name, setting in (("select_long", "STRATA_SELECT_LONG"),
@@ -142,6 +149,8 @@ def policy_settings(cfg, a):
 
 def check_policy_binary(exe, env):
     with exe.open("rb") as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as binary:
+        if env.get("STRATA_HALO_Q4_ORDERED", "off") != "off" and binary.find(b"STRATA_HALO_Q4_ORDERED") == -1:
+            raise SystemExit("Qwen4 worker lacks ordered replay")
         if env.get("STRATA_LOOP_VHEAD_ORDER") == "tiled" and binary.find(b"gdn-vhead-tiled-v1") == -1:
             raise SystemExit("This --exe lacks the corrected Flash-Next loop layout. Use the packaged engine.")
         if env.get("STRATA_TOPK_MULTI_N") and binary.find(b"STRATA_TOPK_MULTI_N") == -1:
