@@ -732,6 +732,33 @@ static void image_prefix_identity() {
 }
 
 int main() {
+    {
+        const ColdPrefillOrder a{4096, {-1, -1, 40}};
+        const ColdPrefillOrder b{4096, {-1, -1, 1002}};
+        const ColdPrefillOrder c{4096, {40, 1002, 1002}};
+        check(a.compatible(40, 997, 64, a.stamp(40)), "same cold turn boundary");
+        check(!b.compatible(40, 1022, 64, a.stamp(40)), "turn boundary moved");
+        check(!c.compatible(1002, 1022, 64, b.stamp(1002)), "earlier cut changed with same endpoint");
+        check(!c.compatible(1002, 1022, 64, {}), "missing order cannot be reused");
+        check(a.compatible(4136, 4800, 64, a.stamp(4136)), "full chunk after root");
+        check(!a.compatible(4137, 4800, 64, a.stamp(4137)), "unaligned end");
+        check(!a.compatible(4136, 4200, 64, a.stamp(4136)), "batch followed by a short verify tail");
+        check(a.compatible(4136, 4201, 64, a.stamp(4136)), "one above short read threshold");
+        check(c.compatible(1002, 1022, 64, c.stamp(1002)), "duplicate cuts");
+        const ColdPrefillOrder d{4096, {10, 20, 30}};
+        check(d.stamp(4126) == std::array<int64_t, 4>{10,20,30,4126}, "three cuts and one full chunk");
+        ConversationCache cache(1u << 20, 2);
+        auto item = image({1, 2, 3, 4});
+        item.checkpoints.push_back(image({1, 2}).live);
+        item.checkpoints[0].prefill_order = {2, 0, 0, 0};
+        check(cache.put(std::move(item)), "park snapshot with known order");
+        const std::vector<int32_t> next{1, 2, 3, 4, 5};
+        auto ok = [](const ConversationCheckpoint& v, bool live) { return !live && v.prefill_order[0] == 2; };
+        check(cache.best(next, {}, true).tokens == 4, "legacy lookup prefers live prefix");
+        check(cache.best_if(next, {}, true, ok).tokens == 2, "search past unsafe live prefix");
+        check(!cache.best_if(next, {}, false, ok).tokens, "filter still honours steering mode");
+        check(!cache.best_if(std::vector<int32_t>{1, 8, 3}, {}, true, ok).tokens, "filter still honours token identity");
+    }
     image_prefix_identity();
     publication_allocation_failures();
     pool_reclaim_allocation_failure();

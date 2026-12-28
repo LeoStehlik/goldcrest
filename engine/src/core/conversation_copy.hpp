@@ -203,6 +203,7 @@ inline ConversationCheckpoint copy_checkpoint_beating(const ConversationCheckpoi
     o.used = c.used;
     o.pinned = c.pinned;
     o.plan = c.plan;
+    o.prefill_order = c.prefill_order;
     o.stage_parts.reserve(c.stage_parts.size());
     for (const auto& part : c.stage_parts) o.stage_parts.push_back(copy_checkpoint_beating(part));
     return o;
@@ -245,6 +246,7 @@ inline void copy_checkpoint_into(ConversationCheckpoint& o, const ConversationCh
     o.used = c.used;
     o.pinned = c.pinned;
     o.plan = c.plan;
+    o.prefill_order = c.prefill_order;
     o.stage_parts.clear();
     for (const auto& part : c.stage_parts) o.stage_parts.push_back(copy_checkpoint_beating(part));
 }

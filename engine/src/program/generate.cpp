@@ -18774,6 +18774,7 @@ int main(int argc, char** argv) {
             return false;
         };
         StageThreads ckpt_threads;   // STRATA_CKPT_THREADS: the later stages' parts of a checkpoint (started on first use)
+        strata::core::ColdPrefillOrder cold_order;
         auto checkpoint_at = [&](int64_t L, std::vector<ConvCheckpoint>* parts = nullptr, bool as_tail = false) -> bool {
             ckpt_why.clear();
             if (o.prompt_cache <= 0 || L < 1) return true;
@@ -18786,6 +18787,7 @@ int main(int argc, char** argv) {
             ConvCheckpoint c = parts == nullptr ? ckpt_pool.take() : ConvCheckpoint{};   // (STRATA_CKPT_POOL)
             if (parts == nullptr && ckpt_pool.on()) (c.gdn.empty() ? ck_fresh : ck_from_pool)++;
             if (parts == nullptr) pool_topup();   // the next save finds one ready (between requests only)
+            c.prefill_order = cold_order.stamp(L);
             c.ids.assign(cur.begin(), cur.begin() + L);
             c.imgs = imgs_below(req_imgs, L);
             if (parts != nullptr) {
@@ -19014,7 +19016,7 @@ int main(int argc, char** argv) {
             const bool periodic_checkpoint = o.prompt_cache_every > 0 && done >= pp_next_check && !sp.layer_major_mid();
             // Keep the prefill's existing chunk geometry. One extra near-tail checkpoint
             // can serve a branch whose shared prefix ends before the final cached state.
-            const bool tail_checkpoint = o.prompt_cache_tail && o.prompt_cache > 0 && o.prompt_cache_every > 0 &&
+            const bool tail_checkpoint = (o.prompt_cache_tail || cold_order.chunk > 0) && o.prompt_cache > 0 && o.prompt_cache_every > 0 &&
                 !multi_gpu && !pp_tail_saved && pp_total - done > std::max<int64_t>(1, o.short_read) &&
                 pp_total - done <= T &&   // this chunk's real size (--prefill auto chunks differ from o.prefill_chunk)
                 !sp.layer_major_mid();
@@ -26642,6 +26644,91 @@ int main(int argc, char** argv) {
                              n_checks == 1 ? "" : "s", n_parked, n_parked == 1 ? "" : "s", n_slots,
                              n_slots == 1 ? "" : "s", n_running, n_running == 1 ? "" : "s");
             }
+            auto split_prompt = [&](int64_t resume, int64_t read_from, bool resumed_from0, int64_t reread_to, bool plan_turn) {
+                // The prompt is read in two parts when it has a turn boundary past `resume`: up to the last <|im_start|>
+                // (the conversation so far), a checkpoint there, then the new turn's header.  The next request of the same
+                // chat renders the same history - but not always the same header or the thinking of this reply - so that
+                // checkpoint is the one it reuses.
+                int64_t turn_at = -1;
+                if (o.prompt_cache > 0 && o.turn_token >= 0)
+                    for (int64_t i = n - 1; i > resume; --i)
+                        if (ids[(size_t) i] == o.turn_token) { turn_at = i; break; }
+                static const bool prefix_auto_ckpt = [] {
+                    const char* e = ::strata::program::RuntimeConfig::value("STRATA_PREFIX_AUTO_CKPT");
+                    return e != nullptr && e[0] != '\0' && e[0] != '0';
+                }();
+                if (prefix_auto_ckpt && turn_at < 0 && ss.shared_kv && strata::core::prefix_cow_enabled() && o.prompt_cache > 0 && n - resume >= 4096) {
+                    const int64_t auto_ck = ((n - 256) / 4096) * 4096;
+                    if (auto_ck > resume && auto_ck < n - 1) turn_at = auto_ck;
+                }
+                // #458 (opt-in): a short turn of --tail-role-token's role right before the new assistant turn (the
+                // server's trailing reasoning-effort turn) stays out of the checkpoint, so the next request - another
+                // effort, or the next turn of the chat - finds the conversation without it
+                if (turn_at > 0 && o.tail_role_token >= 0)
+                    for (int64_t i = turn_at - 1; i > resume; --i)
+                        if (ids[(size_t) i] == o.turn_token) {
+                            if (ids[(size_t) i + 1] == o.tail_role_token) turn_at = i;
+                            break;
+                        }
+                // A prompt read from token 0 also stops at its FIRST turn boundary: the end of the system prompt (with
+                // the tools), which every new chat of the same client shares.  That checkpoint becomes the chain's root,
+                // which the retention policy pins (conv_cache.hpp), so the next new chat reads only what comes after it.
+                // (PR #65, code-martin.)  Only for a system prompt of --prompt-cache-root tokens or more: a small one
+                // is cheaper to read again than the extra part costs (~0.3 s).
+                const int64_t last_turn = turn_at;   // the legacy reader skips the turn cut when saving is disabled
+                if (!plan_turn) turn_at = -1;
+                int64_t root_at = -1;
+                if (o.prompt_cache > 0 && o.turn_token >= 0 && o.prompt_cache_root > 0 && (read_from == 0 || resumed_from0))
+                    for (int64_t i = 1; i < last_turn; ++i)
+                        if (ids[(size_t) i] == o.turn_token) {
+                            if (i >= o.prompt_cache_root) root_at = i;
+                            break;
+                        }
+                static const bool message_checkpoint = [] {
+                    const char* e = ::strata::program::RuntimeConfig::value("STRATA_CACHE_MESSAGE_BOUNDARY");
+                    return e != nullptr && std::atoi(e) != 0;
+                }();
+                // Only add a snapshot; the existing token and image checks still decide reuse.
+                // #6533: allow final turns up to 16384 tokens so branching follow-ups still find the message boundary.
+                int64_t message_at = message_checkpoint && !multi_gpu && o.prompt_cache > 0
+                    ? strata::program::message_checkpoint_boundary(ids, resume, turn_at, o.turn_token, 8192, 16384) : -1;
+                static const bool short_prefix = [] {
+                    const char* e = std::getenv("STRATA_CACHE_SHORT_PREFIX");
+                    return e && std::strcmp(e, "1") == 0;
+                }();
+                // Use the ordinary evictable message checkpoint. A client switching projects must
+                // not consume a pinned conversation slot for every distinct system prompt.
+                // Splitting prefill can change rounding and the greedy result even at a fixed seed.
+                if (short_prefix && !g_deterministic && message_at < 0 && !multi_gpu && plan_turn && req_pin == 0 &&
+                    o.prompt_cache >= 3 && req_imgs.empty() && reread_to <= 0)
+                    message_at = strata::program::short_prefix_boundary(ids, resume, turn_at, o.turn_token, root_at);
+                return std::array<int64_t, 3>{root_at, message_at, turn_at};
+            };
+            static const bool ordered_env = [] {
+#if defined(STRATA_HALO_Q4_BUILD) && defined(STRATA_Q4_OPT) && defined(STRATA_USE_HIP)
+                const char* e = std::getenv("STRATA_HALO_Q4_ORDERED");
+                return e && std::strcmp(e, "cold") == 0 && strata::core::halo_q4_active();
+#else
+                return false;
+#endif
+            }();
+            const bool ordered = ordered_env && !multi_gpu && !o.batch && o.conversation_spill_mib == 0 &&
+                                 req_imgs.empty() && req_pin == 0 && !o.prefill_auto && stages.empty() &&
+                                 o.prompt_cache > 0 && o.turn_token >= 0 && o.prefill_chunk > 0;
+            cold_order = {};
+            std::array<int64_t, 3> cold_splits{};
+            if (ordered) {
+                // Compute the ordinary checkpoint-enabled cold plan even when
+                // the caller wants no state retained after this request.
+                cold_splits = split_prompt(0, 0, false, -1, true);
+                cold_order.chunk = o.prefill_chunk;
+                cold_order.cuts = cold_splits;
+                std::sort(cold_order.cuts.begin(), cold_order.cuts.end());
+            }
+            auto admissible = [&](const ConvCheckpoint& c, bool live_state) {
+                return !ordered || (!live_state && cold_order.compatible(
+                    (int64_t) c.ids.size(), n - 1, o.short_read, c.prefill_order));
+            };
             int64_t resume = 0;
             bool from_live = false;
 #ifdef STRATA_WITH_LOOP
@@ -26649,9 +26736,9 @@ int main(int argc, char** argv) {
 #else
             if (o.prompt_cache > 0 && want_cvec == cvec_cached) {
 #endif
-                if (live_ok && starts_with(live, live_imgs)) { resume = (int64_t) live.size(); from_live = true; }
+                if (!ordered && live_ok && starts_with(live, live_imgs)) { resume = (int64_t) live.size(); from_live = true; }
                 for (const ConvCheckpoint& c : checks)
-                    if ((int64_t) c.ids.size() > resume && starts_with(c.ids, c.imgs)) {
+                    if ((int64_t) c.ids.size() > resume && admissible(c, false) && starts_with(c.ids, c.imgs)) {
                         resume = (int64_t) c.ids.size();
                         from_live = false;
                     }
@@ -26747,9 +26834,9 @@ int main(int argc, char** argv) {
                 }
             }
 #ifdef STRATA_WITH_LOOP
-            auto parked = conversations.best(ids, req_imgs, want_cvec, want_loop_key);   // (B: found again if RAM entries go to make room for an SSD read)
+            auto parked = conversations.best_if(ids, req_imgs, want_cvec, admissible, want_loop_key);   // (B: found again if RAM entries go to make room for an SSD read)
 #else
-            auto parked = conversations.best(ids, req_imgs, want_cvec);   // (B: found again if RAM entries go to make room for an SSD read)
+            auto parked = conversations.best_if(ids, req_imgs, want_cvec, admissible);   // (B: found again if RAM entries go to make room for an SSD read)
 #endif
             // STRATA_SLOT_READ (opt-in: =1, with STRATA_PIPED_MTP; asked for by the server with slot_read=1, which then
             // takes DONE and BADM without a token): the next turn of the conversation an idle slot holds is read IN
@@ -30692,63 +30779,8 @@ int main(int argc, char** argv) {
                     }
                 }
             }
-            // The prompt is read in two parts when it has a turn boundary past `resume`: up to the last <|im_start|>
-            // (the conversation so far), a checkpoint there, then the new turn's header.  The next request of the same
-            // chat renders the same history - but not always the same header or the thinking of this reply - so that
-            // checkpoint is the one it reuses.
-            int64_t turn_at = -1;
-            if (o.prompt_cache > 0 && o.turn_token >= 0)
-                for (int64_t i = n - 1; i > resume; --i)
-                    if (ids[(size_t) i] == o.turn_token) { turn_at = i; break; }
-            static const bool prefix_auto_ckpt = [] {
-                const char* e = ::strata::program::RuntimeConfig::value("STRATA_PREFIX_AUTO_CKPT");
-                return e != nullptr && e[0] != '\0' && e[0] != '0';
-            }();
-            if (prefix_auto_ckpt && turn_at < 0 && ss.shared_kv && strata::core::prefix_cow_enabled() && o.prompt_cache > 0 && n - resume >= 4096) {
-                const int64_t auto_ck = ((n - 256) / 4096) * 4096;
-                if (auto_ck > resume && auto_ck < n - 1) turn_at = auto_ck;
-            }
-            // #458 (opt-in): a short turn of --tail-role-token's role right before the new assistant turn (the
-            // server's trailing reasoning-effort turn) stays out of the checkpoint, so the next request - another
-            // effort, or the next turn of the chat - finds the conversation without it
-            if (turn_at > 0 && o.tail_role_token >= 0)
-                for (int64_t i = turn_at - 1; i > resume; --i)
-                    if (ids[(size_t) i] == o.turn_token) {
-                        if (ids[(size_t) i + 1] == o.tail_role_token) turn_at = i;
-                        break;
-                    }
-            // A prompt read from token 0 also stops at its FIRST turn boundary: the end of the system prompt (with
-            // the tools), which every new chat of the same client shares.  That checkpoint becomes the chain's root,
-            // which the retention policy pins (conv_cache.hpp), so the next new chat reads only what comes after it.
-            // (PR #65, code-martin.)  Only for a system prompt of --prompt-cache-root tokens or more: a small one
-            // is cheaper to read again than the extra part costs (~0.3 s).
-            const int64_t last_turn = turn_at;   // ckpt=0 drops the split there, the root is still looked for before it
-            if (!req_ckpt) turn_at = -1;
-            int64_t root_at = -1;
-            if (o.prompt_cache > 0 && o.turn_token >= 0 && o.prompt_cache_root > 0 && (read_from == 0 || resumed_from0))
-                for (int64_t i = 1; i < last_turn; ++i)
-                    if (ids[(size_t) i] == o.turn_token) {
-                        if (i >= o.prompt_cache_root) root_at = i;
-                        break;
-                    }
-            static const bool message_checkpoint = [] {
-                const char* e = ::strata::program::RuntimeConfig::value("STRATA_CACHE_MESSAGE_BOUNDARY");
-                return e != nullptr && std::atoi(e) != 0;
-            }();
-            // Only add a snapshot; the existing token and image checks still decide reuse.
-            // #6533: allow final turns up to 16384 tokens so branching follow-ups still find the message boundary.
-            int64_t message_at = message_checkpoint && !multi_gpu && o.prompt_cache > 0
-                ? strata::program::message_checkpoint_boundary(ids, resume, turn_at, o.turn_token, 8192, 16384) : -1;
-            static const bool short_prefix = [] {
-                const char* e = std::getenv("STRATA_CACHE_SHORT_PREFIX");
-                return e && std::strcmp(e, "1") == 0;
-            }();
-            // Use the ordinary evictable message checkpoint. A client switching projects must
-            // not consume a pinned conversation slot for every distinct system prompt.
-            // Splitting prefill can change rounding and the greedy result even at a fixed seed.
-            if (short_prefix && !g_deterministic && message_at < 0 && !multi_gpu && req_ckpt && req_pin == 0 &&
-                o.prompt_cache >= 3 && req_imgs.empty() && reread_to <= 0)
-                message_at = strata::program::short_prefix_boundary(ids, resume, turn_at, o.turn_token, root_at);
+            const auto planned = ordered ? cold_splits : split_prompt(resume, read_from, resumed_from0, reread_to, req_ckpt);
+            int64_t root_at = planned[0], message_at = planned[1], turn_at = planned[2];
             // pin=N (opt-in): one more place the prompt is read to and checkpointed.  One pinned prefix at a time: a
             // new pin replaces the old; it needs room for the root, the pin and a rotating checkpoint
             int64_t pin_at = -1;
@@ -30910,7 +30942,7 @@ int main(int argc, char** argv) {
                     break;
                 }
                 at = to;
-                if ((to == turn_at || to == root_at || to == message_at || to == pin_at) &&
+                if ((!ordered || req_ckpt) && (to == turn_at || to == root_at || to == message_at || to == pin_at) &&
                     !checkpoint_at(to, nullptr, to == message_at && to != turn_at && to != root_at && to != pin_at)) {   // the tail kind leaves first
                     if (!ckpt_why.empty() || !checkpoint_failure_is_survivable()) {   // #3350: only an unwell GPU ends the request
                         std::printf("ERR saving a conversation checkpoint failed%s\n", ckpt_why.c_str());

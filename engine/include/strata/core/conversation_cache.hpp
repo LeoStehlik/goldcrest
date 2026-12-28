@@ -52,11 +52,48 @@ inline bool conv_cache_gdsf_env() noexcept {
     return v != nullptr && v[0] == '1' && v[1] == '\0';
 }
 
+// A prefill ending at the same token can have used different kernel
+// shapes. A restored prefix must have the cold read's complete history
+// of turn cuts, and must end at one of its natural chunk boundaries.
+struct ColdPrefillOrder {
+    int64_t chunk = 0;
+    std::array<int64_t, 3> cuts{};
+    std::array<int64_t, 4> stamp(int64_t length) const {
+        std::array<int64_t, 4> path{};
+        if (chunk <= 0 || length <= 0) return path;
+        int64_t start = 0;
+        size_t count = 0;
+        for (auto cut : cuts) {
+            if (cut <= start) continue;
+            if (cut == length) { path[count] = length; return path; }
+            if (cut > length) break;
+            path[count++] = start = cut;
+        }
+        if ((length - start) % chunk) return {};
+        path[count] = length;
+        return path;
+    }
+    // A resumed short tail would go through verification windows, while
+    // the same rows in a longer fresh read would use batched prefill.
+    bool compatible(int64_t length, int64_t end, int64_t short_read,
+                    const std::array<int64_t, 4>& saved) const {
+        if (length <= 0 || length > end || !saved[0] || stamp(length) != saved) return false;
+        for (auto cut : cuts) {
+            if (cut == length) return true;
+            if (cut > length) { end = std::min(end, cut); break; }
+        }
+        return end == length || end - length > short_read;
+    }
+};
+
 struct ConversationCheckpoint {
     std::vector<int32_t> ids;
     std::vector<ConversationImageKey> imgs;
     std::vector<uint8_t> gdn, ple, tails, dead, block_pos;
     uint64_t used = 0; // upstream root-pinned/LRU checkpoint retention
+    // Runtime only, zero is unproven. At most three prior turn cuts and the
+    // checkpoint position. No serialization or dependence on dialogue content.
+    std::array<int64_t, 4> prefill_order{};
     // STRATA_CKPT_VRAM_SLOTS: the tag of the device copy of `gdn` (0: none).  Set by conversation_checkpoint_save, the
     // only writer of a checkpoint's GDN bytes besides a whole copy (which keeps them equal, so it keeps the tag).
     uint64_t dev_tag = 0;
@@ -477,6 +514,20 @@ public:
 #else
     Match best(const std::vector<Token>& prompt, const std::vector<ConversationImageKey>& images, bool cvec) const {
 #endif
+        return best_if(prompt, images, cvec, [](const ConversationCheckpoint&, bool) { return true; }
+#ifdef STRATA_WITH_LOOP
+                       , loop_key
+#endif
+                       );
+    }
+
+    template<class Token, class Allow>
+#ifdef STRATA_WITH_LOOP
+    Match best_if(const std::vector<Token>& prompt, const std::vector<ConversationImageKey>& images, bool cvec, Allow allow,
+               uint64_t loop_key = 0) const {
+#else
+    Match best_if(const std::vector<Token>& prompt, const std::vector<ConversationImageKey>& images, bool cvec, Allow allow) const {
+#endif
         Match best;
         // Ties prefer the most recently parked branch. The caller prefers its
         // already-active state when that offers the same prefix length.
@@ -488,6 +539,7 @@ public:
             if (e.cvec != cvec) continue;
 #endif
             auto consider = [&](const ConversationCheckpoint& c, bool live) {
+                if (!allow(c, live)) return;
                 const int64_t n = conversation_prefix(c, prompt, images);
                 if (n > best.tokens) best = {i, n, live, serials_[i]};
             };
