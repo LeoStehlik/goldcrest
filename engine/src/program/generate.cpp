@@ -1,3 +1,4 @@
+#include "strata/core/halo_replay.hpp"
 #include "../prefill/terminal.hpp"
 #include "strata/core/dispatch_stats.hpp"
 #include "strata/core/logit_bias.hpp"
@@ -26714,7 +26715,7 @@ int main(int argc, char** argv) {
             static const bool ordered_env = [] {
 #if defined(STRATA_HALO_Q4_BUILD) && defined(STRATA_Q4_OPT) && defined(STRATA_USE_HIP)
                 const char* e = std::getenv("STRATA_HALO_Q4_ORDERED");
-                return e && (std::strcmp(e, "cold") == 0 || std::strcmp(e, "tile-lab") == 0) && strata::core::halo_q4_active();
+                return e && (std::strcmp(e, "cold") == 0 || std::strcmp(e, "padded") == 0) && strata::core::halo_q4_active();
 #else
                 return false;
 #endif
@@ -26733,11 +26734,11 @@ int main(int argc, char** argv) {
                 cold_order.cuts = cold_splits;
                 std::sort(cold_order.cuts.begin(), cold_order.cuts.end());
             }
-            static const bool tile_lab = [] {
+            static const bool padded_order = [] {
                 const auto* e = std::getenv("STRATA_HALO_Q4_ORDERED");
-                return e && std::strcmp(e, "tile-lab") == 0;
+                return e && std::strcmp(e, "padded") == 0;
             }();
-            const auto replay = tile_lab && ordered && req_ckpt && o.conversation_cache_mib == 0
+            const auto replay = padded_order && ordered && req_ckpt
                 ? strata::core::AlignedReplay::plan(cold_order, n - 1, o.short_read)
                 : strata::core::AlignedReplay{};
             auto admissible = [&](const ConvCheckpoint& c, bool live_state) {
@@ -28484,6 +28485,7 @@ int main(int argc, char** argv) {
                                      "whole prompt through the batched path, none of it through the verify windows\n");
             }
             auto windows_ok = [&](int64_t a, int64_t b) -> bool {
+                if (replay.end && a > replay.base && b == replay.end) return false;
                 if (no_short || b - a > req_short_read) return false;
                 if (sp.embd_rows != nullptr)
                     for (int64_t i = a; i < b; ++i)
@@ -30916,6 +30918,8 @@ int main(int argc, char** argv) {
                 const int64_t read_to = merge_at >= 0 ? merge_at : to;   // (merge_at > at: the part's windows before it)
                 const auto tsp = Clock::now();
                 pp_exact = false;   // a batched or pipelined part is in flight: a cancel may leave the state past pp_reached
+                const strata::halo_replay::Scope dispatch(padded_order && ordered,
+                    replay.end && at > replay.base && to == replay.end && !win);
                 const bool sp_ok = read_to <= at || (win ? read_windows(at, read_to, err) : read_part(at, to, err));
                 if (sp_ok) pp_exact = true;
                 if (trace) {

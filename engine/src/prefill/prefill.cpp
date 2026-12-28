@@ -1,3 +1,4 @@
+#include "strata/core/halo_replay.hpp"
 #include "../prefill/terminal.hpp"
 #include "strata/core/dispatch_stats.hpp"
 #include <fstream>
@@ -1192,7 +1193,7 @@ inline int64_t hc_upmix_min_t() {
 #if defined(__HIPCC__)
     return 0;
 #else
-    return 33;
+    return strata::halo_replay::narrow ? 0 : 33;
 #endif
 }
 inline bool bf16x2_hc(bool f16_io) { return bf16x2_mode(f16_io) == 1; }
@@ -6129,30 +6130,37 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                 if (SB <= 0) { err = "prefill PLE: scratch region too small for one token"; return false; }
                 for (int64_t s0 = 0; s0 < T; s0 += SB) {
                     const int64_t nb = std::min(SB, T - s0);
+                    const int64_t nb1 = nb == T && T < 64 && strata::halo_replay::narrow &&
+                        ple_batch_size(96, m.region_bytes, per_token, ple_cap) == 96 ? 96 : nb;
                     uint8_t* q = m.region;
                     auto carve_f = [&](size_t n) { float* p = (float*) q; q += (n * 4 + 255) & ~(size_t) 255; return p; };
-                    float* key = carve_f((size_t) nb * HD);
-                    float* qn = carve_f((size_t) nb * HD);
-                    float* gated = carve_f((size_t) nb * HD);
-                    float* val = carve_f((size_t) nb * N);
-                    float* gate = carve_f((size_t) nb * 4);
-                    uint16_t* e16 = (uint16_t*) carve_f((size_t) nb * N / 2);
-                    uint16_t* e16_lo = bf16x2(m.f16_io) ? (uint16_t*) carve_f((size_t) nb * N / 2) : nullptr;
+                    float* key = carve_f((size_t) nb1 * HD);
+                    float* qn = carve_f((size_t) nb1 * HD);
+                    float* gated = carve_f((size_t) nb1 * HD);
+                    float* val = carve_f((size_t) nb1 * N);
+                    float* gate = carve_f((size_t) nb1 * 4);
+                    uint16_t* e16 = (uint16_t*) carve_f((size_t) nb1 * N / 2);
+                    uint16_t* e16_lo = bf16x2(m.f16_io) ? (uint16_t*) carve_f((size_t) nb1 * N / 2) : nullptr;
+                    if (nb1 > nb && (cudaMemsetAsync(e16 + nb*N, 0, (nb1-nb)*N*2, m.cs) != cudaSuccess ||
+                        (e16_lo && cudaMemsetAsync(e16_lo + nb*N, 0, (nb1-nb)*N*2, m.cs) != cudaSuccess))) {
+                        err = "prefill: cannot pad PLE input";
+                        return false;
+                    }
                     const float* emb = m.ple_emb + s0 * N;
                     if (pw.key_bf16 != nullptr) {
                         to_bf16(emb, e16, nb * N, m.cs, e16_lo);
-                        m.gemm.bf16(e16, pw.key_bf16, key, nb, HD, N);
-                        if (e16_lo) m.gemm.bf16(e16_lo, pw.key_bf16, key, nb, HD, N, 0, 1.0f);
+                        m.gemm.bf16(e16, pw.key_bf16, key, nb1, HD, N);
+                        if (e16_lo) m.gemm.bf16(e16_lo, pw.key_bf16, key, nb1, HD, N, 0, 1.0f);
                     } else if (strata::core::r9700_pf_fast() && !e16_lo && m.gemm.w16_bf16_cached(pw.key_native_data)) {
                         to_bf16(emb, e16, nb * N, m.cs, nullptr);
-                        m.gemm.native(e16, pw.key_native_type, pw.key_native_data, key, nb, HD, N, 0, 0.0f, 0, e16);
+                        m.gemm.native(e16, pw.key_native_type, pw.key_native_data, key, nb1, HD, N, 0, 0.0f, 0, e16);
                     } else {
                         to_f16(emb, e16, nb * N, m.cs);
-                        m.gemm.native(e16, pw.key_native_type, pw.key_native_data, key, nb, HD, N);
+                        m.gemm.native(e16, pw.key_native_type, pw.key_native_data, key, nb1, HD, N);
                         to_bf16(emb, e16, nb * N, m.cs, e16_lo);
                     }
-                    m.gemm.bf16(e16, pw.value_bf16, val, nb, N, N);
-                    if (e16_lo) m.gemm.bf16(e16_lo, pw.value_bf16, val, nb, N, N, 0, 1.0f);
+                    m.gemm.bf16(e16, pw.value_bf16, val, nb1, N, N);
+                    if (e16_lo) m.gemm.bf16(e16_lo, pw.value_bf16, val, nb1, N, N, 0, 1.0f);
                     if (use_r16) r16_to_f32(m.Rb16 + s0 * D, m.R + s0 * D, nb * D, m.cs);
                     try {
                         strata::kernels::native_ple_postops_batch(key, m.R + s0 * D, val, ss.ple.hist, pw, qn, gated,
@@ -6248,9 +6256,17 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                     break;
                 }
                 // the xn16 token stride of this chunk (the writers of both halves and of the fused write-backs use it)
-                const int64_t ldx = hc_pad() && T >= std::max<int64_t>(pf_switch_min_t(), 64) && !gr_unfused() &&
+                // Keep the full-tile reduction for projections only. Attention,
+                // recurrence and checkpoint positions count real rows exclusively.
+                const int64_t padT = strata::halo_replay::narrow && m.T >= 96 && T < 64 &&
+                                     !m.xn16_lo && !m.mixed_bf_lo ? 96 : T;
+                const int64_t ldx = hc_pad() && T >= std::max<int64_t>(pf_switch_min_t(), strata::halo_replay::narrow ? 1 : 64) && !gr_unfused() &&
                                             !m.xn16_lo ? D + XN_PAD : D;
                 const bool xf16 = m.xn_f16 && !m.xn16_lo && ldx == D;   // xn16 holds FP16 (its writers and readers below)
+                if (padT > T && cudaMemsetAsync(m.xn16 + T*ldx, 0, (padT-T)*ldx*2, m.cs) != cudaSuccess) {
+                    err = "prefill: cannot pad down projection";
+                    return false;
+                }
                 bool tap_bf16 = false;
                 // ---- the hyper-connection read of this half
                 const char* pre = half == 0 ? "hc_attn_" : "hc_ffn_";
@@ -6339,7 +6355,7 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                 }
 #endif
                 if (!hdown_silu) {
-                    if (!hcd && !hdown && !bf16_proj(m.gemm, wd, m.xn16, m.lo, T, sd, err, 0, m.xn16_lo, ldx != D ? ldx : 0, m.cs, xf16)) return false;
+                    if (!hcd && !hdown && !bf16_proj(m.gemm, wd, m.xn16, m.lo, padT, sd, err, 0, m.xn16_lo, ldx != D ? ldx : 0, m.cs, xf16)) return false;
                     gr_silu(m.lo, m.lo16, T, m.cs, m.lo16_lo);
                 }
                 pt.mark(kPfHcUp, cs);
@@ -6606,7 +6622,7 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
 #endif
                     pt.mark(kPfGdnConv, cs);   // "gdn" is the projections in; the rest on their own lines
                     gdn_gates(m.ab, (const float*) wdt->data, (const float*) wsa->data, m.gate, m.beta, T, m.cs);
-                    const int64_t ld_y = pf_pad() && T >= std::max<int64_t>(pf_switch_min_t(), 64) ? ZV + ZV_PAD : 0;
+                    const int64_t ld_y = pf_pad() && T >= std::max<int64_t>(pf_switch_min_t(), strata::halo_replay::narrow ? 1 : 64) ? ZV + ZV_PAD : 0;
                     bool fused_gdn = false;
                     bool gdn_y_bf16 = false;
 #if defined(STRATA_USE_HIP)
@@ -7108,7 +7124,7 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                     // decode kernel, 32 queries at a time (K8V4 runs the tensor kernel's mode 3: INT8 K,
                     // V dequantized from its q4_0 blocks to fp16 at gather)
                     static const bool old_attn = std::getenv("STRATA_PROMPT_ATTN_OLD") != nullptr;
-                    const int64_t ld_a = pf_pad() && T >= std::max<int64_t>(pf_switch_min_t(), 64) ? ZV + ZV_PAD : 0;
+                    const int64_t ld_a = pf_pad() && T >= std::max<int64_t>(pf_switch_min_t(), strata::halo_replay::narrow ? 1 : 64) ? ZV + ZV_PAD : 0;
                     bool qsa_o_bf16 = false;
 #ifdef STRATA_WITH_LOOP
                     bool* const qsa_o_bf16_ptr = (!loop_on && ld_a == 0) ? &qsa_o_bf16 : nullptr;
@@ -7229,7 +7245,11 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                     if (rsh_cat_done) {
                         route(m.Dm, m.ids, m.w, T, m.g->n_expert, m.cs, rsh_ld);
                     } else {
-                        if (!bf16_proj(m.gemm, wr, m.mixed_bf, m.logits, T, v.name("ffn_gate_inp.weight"), err, 0, m.mixed_bf_lo)) return false;
+                        if (padT > T && cudaMemsetAsync(m.mixed_bf + T*N, 0, (padT-T)*N*2, m.cs) != cudaSuccess) {
+                            err = "prefill: cannot pad gate projection";
+                            return false;
+                        }
+                        if (!bf16_proj(m.gemm, wr, m.mixed_bf, m.logits, padT, v.name("ffn_gate_inp.weight"), err, 0, m.mixed_bf_lo)) return false;
 #ifdef STRATA_WITH_LOOP
                         if (loop_on) strata::kernels::loop_lora_add(m.mixed, (int) N, m.logits, (int) m.g->n_expert, pass, l, strata::kernels::LoopTarget::kMoeGate, (int) T, m.cs);
 #endif
@@ -8257,7 +8277,7 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                             // The few-rows route (i8_expert_rule.hpp): with it, the size floor of the int8 kernel (256 entries a group) gives way to the crossing; a layer
                             // under it (average rows per expert, over the experts that have rows) runs on the grouped kernels in the same groups, from it up on the int8
                             // kernel.  A pair the grouped kernels do not have, or a group whose scratch would not fit the layer's GU rows, keeps the floor.
-                            const int i8_fr = i8_same ? strata::kernels::native_expert_i8_few_rows_limit() : 0;
+                            const int i8_fr = i8_same ? (strata::halo_replay::narrow ? 1 : strata::kernels::native_expert_i8_few_rows_limit()) : 0;
                             i8_l = i8_same && strata::kernels::native_expert_i8_prompt(i8_L, i8_fr > 0 ? strata::kernels::kI8MinGroupEntries : i8_rows / i8_groups);
                             if (i8_l && i8_fr > 0 && strata::kernels::i8_fewrows_takes(i8_fr, i8_rows, i8_experts)) {
                                 int64_t max_rows = 0;   // the most rows one group of the walk launches with

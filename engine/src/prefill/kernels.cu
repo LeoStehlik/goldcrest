@@ -1,3 +1,4 @@
+#include "strata/core/halo_replay.hpp"
 #include "../backends/cuda/native_bf16.cuh"
 #include "../backends/cuda/schedule_scope.hpp"
 #include "strata/core/dispatch_stats.hpp"
@@ -3605,7 +3606,7 @@ __global__ void __launch_bounds__(GW_NW * 32) gdn_wmma_scan_kernel(float* __rest
 // FP32 scratch of the other kernels (T x 6144 floats), holds T and P (1 KB per chunk and value head: T x 3 KB).
 bool gdn_rec_wmma(float* state, const float* h, const float* gate, const float* beta, const float* z, const float* gamma,
                   float eps, float* y, uint16_t* y16, int64_t T, cudaStream_t s, int64_t ld16) {
-    if (T < kGdnWmmaMin || ld16 % 8 != 0) return false;   // the rows are stored 16 bytes at a time
+    if (T < (strata::halo_replay::narrow ? 8 : kGdnWmmaMin) || ld16 % 8 != 0) return false;   // the rows are stored 16 bytes at a time
     // A layer-split worker can change devices: a process-wide answer for the first card can launch a trapping
     // gfx11 kernel on a later gfx12 card.  Cache only the current thread's last device, as properties are not cheap.
     static thread_local int last_device = -1;
@@ -5907,7 +5908,7 @@ void gdn_gates(const float* ab, const float* dt, const float* ssm_a, float* gate
 }
 void gdn_conv(float* history, const float* qkv, const float* conv_w, float* h, int64_t T, float eps, void* stream) {
     static const bool serial = std::getenv("STRATA_GDN_CONV_SERIAL") != nullptr;   // the old walk (A/B)
-    if (serial || T <= CONV_TILE) {
+    if (serial || (T <= CONV_TILE && (T < 4 || !strata::halo_replay::narrow))) {
         gdn_conv_kernel<<<C / 128, 128, 0, (cudaStream_t) stream>>>(history, qkv, conv_w, h, T);
     } else {
         static const int env_mode = [] {

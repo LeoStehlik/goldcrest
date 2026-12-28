@@ -93,12 +93,12 @@ struct ColdPrefillOrder {
 struct AlignedReplay {
     int64_t end = 0;
     int64_t base = 0;
-    static constexpr int64_t tile = 16, minimum = 160;
+    static constexpr int64_t tile = 16, minimum = 8;
 
     static AlignedReplay plan(const ColdPrefillOrder& order, int64_t end, int64_t short_read) {
         const auto base = std::max<int64_t>(0, order.cuts.back());
-        if (order.chunk != 4096 || short_read >= minimum || end <= base ||
-            end - base < 2 * minimum || end > 4096) return {};
+        if (order.chunk != 4096 || short_read >= 160 || end <= base ||
+            end - base < 512 || end > 4096) return {};
         return {end, base};
     }
     int64_t split(int64_t resume) const {
