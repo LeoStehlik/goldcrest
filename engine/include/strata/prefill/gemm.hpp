@@ -126,6 +126,7 @@ public:
 
 private:
 #if defined(STRATA_HALO_Q4_BUILD)
+    unsigned gates_checked_ = 0, gates_skipped_ = 0;  // one bit per (T, N) shape
     int down_check_ = 0;    // bit per verified shape, negative disables the entire down path
     int inject_shape_ = 0;  // 0 unchecked, negative disabled, otherwise last verified (T, stride)
 #endif

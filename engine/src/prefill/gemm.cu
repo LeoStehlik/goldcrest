@@ -1188,6 +1188,7 @@ void gemm_set_dense_f32(int) {}
 #if defined(STRATA_HALO_Q4_BUILD)
 #include "halo_inject.inc"
 #include "halo_down.inc"
+#include "halo_gates.inc"
 #endif
 
 bool Gemm::bf16_hcd_exact(const uint16_t* X, int64_t ldx, const uint16_t* W, float* Y, int64_t T, int64_t N, int64_t K) {
@@ -1484,12 +1485,20 @@ void Gemm::bf16(const uint16_t* X, const uint16_t* W, float* Y, int64_t T, int64
     if (!x_f16 && N >= 8192 && strata::core::r9700_pf_sub("STRATA_R9700_Q4_PF_GEMM_BF16", true) &&
         r9700_gemm::try_launch<true>(X, ldx ? ldx : K, W, Y, ldy, T, N, K, beta, stream_)) return;
 #endif
-    // Column-major view: Y^T[N, T] = W[N, K] (stored K x N col-major, transposed) . X^T[K, T].
-    ck(cublasGemmEx((cublasHandle_t) handle_, CUBLAS_OP_T, CUBLAS_OP_N, (int) N, (int) T, (int) K, &alpha, W,
-                    CUDA_R_16BF, (int) K, X, CUDA_R_16BF, (int) (ldx ? ldx : K), &beta, Y, CUDA_R_32F, (int) ldy,
-                    CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT),
-       "cublasGemmEx");
-    STRATA_ABSORB_HIPBLAS_STICKY("cublasGemmEx");
+    auto library = [&] {
+        // Column-major view: Y^T[N, T] = W[N, K] (stored K x N col-major, transposed) . X^T[K, T].
+        ck(cublasGemmEx((cublasHandle_t) handle_, CUBLAS_OP_T, CUBLAS_OP_N, (int) N, (int) T, (int) K, &alpha, W,
+                        CUDA_R_16BF, (int) K, X, CUDA_R_16BF, (int) (ldx ? ldx : K), &beta, Y, CUDA_R_32F, (int) ldy,
+                        CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT),
+           "cublasGemmEx");
+        STRATA_ABSORB_HIPBLAS_STICKY("cublasGemmEx");
+    };
+#if defined(STRATA_HALO_Q4_BUILD)
+    if (!x_f16 && !f16_io_ && beta == 0.f && !ldx && K == 2048 &&
+        halo_gate::run(X, W, Y, T, N, ldy, static_cast<hipStream_t>(stream_), gates_checked_, gates_skipped_, library))
+        return;
+#endif
+    library();
 }
 
 bool Gemm::bf16_mxfp8_prequant(const uint8_t* X_fp8, const uint8_t* X_sf, const uint16_t* W, float* Y,

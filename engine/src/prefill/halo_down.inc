@@ -8,9 +8,9 @@ using DownX = uint32_t __attribute__((ext_vector_type(4), may_alias));
 using DownW = uint32_t __attribute__((ext_vector_type(2), may_alias));
 using Down4 = float __attribute__((ext_vector_type(4), may_alias));
 
+template <int k, int ld>
 __global__ void __launch_bounds__(256) halo_down_tile(const uint16_t* __restrict__ x,
-                                                      const uint16_t* __restrict__ w, float* __restrict__ y, int rows) {
-    constexpr int k = 8192, ld = k + 64, cols = 256;
+                                                      const uint16_t* __restrict__ w, float* __restrict__ y, int rows, int cols) {
     const int tid = threadIdx.x;
     // Two neighbouring blocks reuse one weight stripe. A group of eight
     // blocks consumes the same 256 input rows across all four stripes.
@@ -115,7 +115,7 @@ Gemm::Projection Gemm::halo_down(const uint16_t* x, int64_t ld, const uint16_t* 
             return Projection::error;
         }
     }
-    halo_down_tile<<<dim3(8, (int(t) + 255) / 256), 256, 0, stream>>>(x, w, y, int(t));
+    halo_down_tile<8192, 8256><<<dim3(8, (int(t) + 255) / 256), 256, 0, stream>>>(x, w, y, int(t), 256);
     if (const auto rc = hipGetLastError(); rc != hipSuccess) {
         err = std::string("prefill: HIP launch for HC down: ") + hipGetErrorString(rc);
         return Projection::error;

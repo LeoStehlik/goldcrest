@@ -14,6 +14,10 @@
 #pragma once
 
 #include "strata/kernels/iq_kernels.hpp"
+#if defined(STRATA_HALO_Q8_PREFILL)
+#include "strata/core/halo_q4.hpp"
+#include "strata/prefill/halo_q8.hpp"
+#endif
 
 #include <cstddef>
 #include <cstdint>
@@ -87,9 +91,18 @@ bool run(const strata::kernels::NativeExpertLayout& L, const Group& g, const int
                                                ids_identity, src_dev + r0, ne, nr, x_q8_1, (void*) gu_scratch, dm + r0 * dm_row_floats, stream);
         return true;
     }
-    if (nr <= 0 || strata::kernels::native_expert_i8_scratch_bytes(nr, ne, L.n_ff) > (size_t) nr * (size_t) gu_row_floats * sizeof(float) ||
-        !upload((const void*) rec_h, kRecBytes))
-        return false;
+    if (nr <= 0 || strata::kernels::native_expert_i8_scratch_bytes(nr, ne, L.n_ff) > (size_t) nr * (size_t) gu_row_floats * sizeof(float)) return false;
+#if defined(STRATA_HALO_Q8_PREFILL)
+    static const bool wave = strata::core::halo_q4_env("STRATA_HALO_Q4_EXPERT_WMMA") && strata::core::halo_q4_active();
+    // Small buckets waste most of a 128-token tile. Keep the existing kernels.
+    if (wave && dm_row_floats == 2048 && nr >= int64_t(ne) * 48) {
+        int bounds[kGroupMax + 1];
+        std::memcpy(bounds, rec_h + kRecStart, sizeof(bounds));
+        if (halo_q8_prefill(L, g.blob + g.first, bounds, ne, src_dev + r0, x_q8_1, gu_scratch + r0 * gu_row_floats,
+                            dm + r0 * dm_row_floats, stream)) return true;
+    }
+#endif
+    if (!upload((const void*) rec_h, kRecBytes)) return false;
     strata::kernels::native_expert_i8(L, (const unsigned long long*) rec_dev, (const int32_t*) (rec_dev + kRecStart), (const int32_t*) (rec_dev + kRecN),
                                       ids_identity, src_dev + r0, ne, nr, x_q8_1, (void*) (gu_scratch + r0 * gu_row_floats), dm + r0 * dm_row_floats, stream);
     return true;
