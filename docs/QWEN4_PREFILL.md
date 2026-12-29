@@ -81,3 +81,5 @@ bash tools/tiercel/build-pinned.sh qwen4-prefill build-prefill
 ```
 
 The verifier recomputes the table from both runs and checks the recorded outputs. The optional package check ties the measured executable to the archive and checks its default settings. The engine is pinned at [f3d07177](https://github.com/LeoStehlik/skeptikal-strata/commit/f3d071772abba3b58db36adff8a9ef66e6768d8a). The control layer is built from the release tag. The packager accepts the measured executable only. Different toolchains may produce different bytes.
+
+For a local liburing build, append `-DSTRATA_URING_INCLUDE=/absolute/include -DSTRATA_URING_LIBRARY=/absolute/lib/liburing.a` to the build command. We used ROCm 7.14.1 with rocBLAS `5.5.0.cd957402`. Use the same compiler, tuning data and dependency paths when comparing digests. The pinned helper preserves the relative build paths used by clang to name HIP compilation units. The output is available at `build-prefill/out/strata`.

@@ -22,17 +22,32 @@ mkdir -p "$(dirname "$2")"
 mkdir "$2" || { echo "Choose a new build directory." >&2; exit 1; }
 build=$(cd "$2" && pwd)
 shift 2
-mkdir "$build/src"
-git -C "$root" archive "$rev" | tar -xf - -C "$build/src"
+tree="$build/src"
+# clang's CUID includes the relative tree name and every prefix-map argument.
+# Match the measured Qwen4 build layout while keeping absolute roots portable.
+if [[ $name == qwen4-prefill ]]; then
+    tree="$build/strata"
+fi
+mkdir "$tree"
+git -C "$root" archive "$rev" | tar -xf - -C "$tree"
 printf '%s\n' "$rev" > "$build/engine-source.txt"
 # q36_engine.cu uses __FILE__ in HIP errors. Keep the build host's absolute
 # checkout path out of those strings, including in otherwise identical rebuilds.
-hip_flags="--rocm-path=$ROCM_PATH -ffile-prefix-map=$build/src/=./"
+hip_flags="--rocm-path=$ROCM_PATH -ffile-prefix-map=$tree/=./"
+if [[ $name == qwen4-prefill ]]; then
+    hip_flags+=" -ffile-prefix-map=$build/build/src/=./"
+fi
 launcher="python3;-ISB;$root/tools/tiercel/hip_cuid.py;$build"
 if [[ $name == flash-next-t2 ]]; then
     exec bash "$build/src/tools/tiercel/build-hip.sh" loop "$build/out" -DCMAKE_HIP_FLAGS="$hip_flags" -DCMAKE_HIP_COMPILER_LAUNCHER="$launcher" "$@"
 fi
-cmake -S "$build/src/engine" -B "$build/out" -G Ninja -DCMAKE_BUILD_TYPE=Release \
+out="$build/out"
+if [[ $name == qwen4-prefill ]]; then
+    # CMake includes the generated geometry directory in each HIP command.
+    out="$build/build/out"
+    ln -s build/out "$build/out"
+fi
+cmake -S "$tree/engine" -B "$out" -G Ninja -DCMAKE_BUILD_TYPE=Release \
   -DSTRATA_GEOMETRY=q4_lite -DSTRATA_HALO_Q4_BUILD=ON -DSTRATA_NATIVE_EXPERTS=ON \
   -DSTRATA_ENABLE_CUDA=OFF -DSTRATA_ENABLE_HIP=ON -DSTRATA_FLASH_NEXT_HIP_LOOP=OFF \
   -DCMAKE_HIP_ARCHITECTURES=gfx1151 -DSTRATA_BUILD_TESTS=OFF -DSTRATA_BUILD_CONVERSATION_TESTS=OFF \
@@ -40,15 +55,15 @@ cmake -S "$build/src/engine" -B "$build/out" -G Ninja -DCMAKE_BUILD_TYPE=Release
   -DCMAKE_HIP_COMPILER="$ROCM_PATH/lib/llvm/bin/clang++" \
   -DCMAKE_HIP_COMPILER_ROCM_ROOT="$ROCM_PATH" -DCMAKE_HIP_FLAGS="$hip_flags" -DCMAKE_HIP_COMPILER_LAUNCHER="$launcher" "$@"
 for flag in STRATA_SESSION_SHA256 STRATA_SESSION_URING; do
-    grep -q -- "-D$flag" "$build/out/build.ninja" || { echo "Missing $flag. Check liburing and OpenSSL development files." >&2; exit 1; }
+    grep -q -- "-D$flag" "$out/build.ninja" || { echo "Missing $flag. Check liburing and OpenSSL development files." >&2; exit 1; }
 done
 extra=()
 if [[ $name == qwen4-prefill ]]; then
     extra=(hip_halo_q8_parity hip_halo_gates_parity)
 fi
-cmake --build "$build/out" -j "${JOBS:-3}" --target strata hip_halo_inject_parity hip_halo_down_parity hip_select_long_parity hip_attn_v3_parity "${extra[@]}"
+cmake --build "$out" -j "${JOBS:-3}" --target strata hip_halo_inject_parity hip_halo_down_parity hip_select_long_parity hip_attn_v3_parity "${extra[@]}"
 export LD_LIBRARY_PATH="${LD_LIBRARY_PATH:-$ROCM_PATH/lib}"
-"$build/out/strata" --version
-test "$("$build/out/strata" --geometry)" = q4_lite
-ctest --test-dir "$build/out" --output-on-failure --timeout 120 --no-tests=error \
+"$out/strata" --version
+test "$("$out/strata" --geometry)" = q4_lite
+ctest --test-dir "$out" --output-on-failure --timeout 120 --no-tests=error \
   -R '^hip_(halo_(down|inject|gates|q8)_(parity|verify)|attn_v3_parity_[01]|select_long_parity(_n3)?)$'
