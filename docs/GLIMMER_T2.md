@@ -2,7 +2,7 @@
 
 **Current runtime** · [Glimmer 2026.12.2](GLIMMER_ORDER.md) keeps the adapter and changes the default order of attention arithmetic for text. The instructions and measurements below describe the original preview.
 
-[Download both archives](https://github.com/LeoStehlik/skeptikal-strata/releases/tag/v2026.12.1) · [Hugging Face model card](https://huggingface.co/skeptikaltechie/Muse-Glimmer-1.5-30B-INT4-Two-Pass-Loop-Adapter) · [Adapter details](glimmer-t2/ADAPTER.md) · [Share results](https://github.com/LeoStehlik/skeptikal-strata/discussions/categories/show-and-tell) · [Report a bug](https://github.com/LeoStehlik/skeptikal-strata/issues/new)
+[Download both archives](https://github.com/LeoStehlik/skeptikal-strata/releases/tag/v2026.12.1) · [Hugging Face model card](https://huggingface.co/skeptikaltechie/Muse-Glimmer-1.5-30B-INT4-Two-Pass-Loop-Adapter) · [Adapter details](glimmer-t2/ADAPTER.md) · [Share results](https://github.com/LeoStehlik/goldcrest/discussions/categories/show-and-tell) · [Report a bug](https://github.com/LeoStehlik/goldcrest/issues/new)
 
 **An opt-in experiment for Linux on the Radeon 8060S (gfx1151).** A 122.42 MiB adapter lets Muse Glimmer 1.5 revisit 16 layers while reusing Meta’s packed INT4 matrices. The downloadable weights for the target and the optional DFlash-2 assistant stay with their original publisher. This experiment runs text only and adds no chat history service.
 
@@ -215,9 +215,9 @@ In our test the runtime reported 916,455,424 bytes of state for stock and 1,159,
 
 Try a short question you can grade independently. Run exactly the same input with and without `--adapter`. Keep the answer mode, draft setting and output allowance fixed. Report both outcomes, including the cases where the extra pass lost a correct answer.
 
-* [Show and tell](https://github.com/LeoStehlik/skeptikal-strata/discussions/categories/show-and-tell) is for measurements. Include the tag, GPU, ROCm version, model revision, mode, token counts, elapsed time and how you checked the answers.
-* [Issues](https://github.com/LeoStehlik/skeptikal-strata/issues/new) is for broken installs, crashes or reproducible wrong results. Include a small synthetic example, the expected answer and the termination cause. Remove API keys, private messages and customer data.
-* [Q&A](https://github.com/LeoStehlik/skeptikal-strata/discussions/categories/q-a) is open for setup questions.
+* [Show and tell](https://github.com/LeoStehlik/goldcrest/discussions/categories/show-and-tell) is for measurements. Include the tag, GPU, ROCm version, model revision, mode, token counts, elapsed time and how you checked the answers.
+* [Issues](https://github.com/LeoStehlik/goldcrest/issues/new) is for broken installs, crashes or reproducible wrong results. Include a small synthetic example, the expected answer and the termination cause. Remove API keys, private messages and customer data.
+* [Q&A](https://github.com/LeoStehlik/goldcrest/discussions/categories/q-a) is open for setup questions.
 
 ## Rebuild from the source checkout
 

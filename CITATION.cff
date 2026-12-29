@@ -1,34 +1,44 @@
 cff-version: 1.2.0
 message: >-
-  If you use the Skeptikal Strata Glimmer two-pass worker, adapter or
-  measurements, please cite this release. Please also credit the upstream
-  projects you use. Francis Goldfinch is an AI coding agent working with Leo
-  Stehlik, who maintains this fork and is responsible for the release.
+  Cite Goldcrest with the commit you used. If you ran an earlier Skeptikal
+  Strata binary, cite that release and its measurements. Leo Stehlik
+  maintains Goldcrest with Francis Goldfinch, his AI coding agent.
 type: software
-title: "Skeptikal Strata for AMD Strix Halo — Glimmer 1.5 Consistent Text Attention"
+title: "Goldcrest for AMD Strix Halo"
 authors:
   - family-names: Stehlik
     given-names: Leo
     alias: Skeptikal Techie
     website: "https://github.com/LeoStehlik"
   - name: "Francis Goldfinch (AI coding agent)"
-version: "2026.12.2"
-date-released: "2026-12-27"
-repository-code: "https://github.com/LeoStehlik/skeptikal-strata"
-url: "https://github.com/LeoStehlik/skeptikal-strata/releases/tag/v2026.12.2"
+repository-code: "https://github.com/LeoStehlik/goldcrest"
+url: "https://github.com/LeoStehlik/goldcrest"
+license: MIT
 abstract: >-
-  The two Glimmer 1.5 workers on AMD Strix Halo use the same order of
-  attention reductions for full and partially cached prompts, generation
-  and draft verification. The two-pass worker reuses the separately trained
-  adapter from v2026.12.1 and the original Meta INT4 weights. This release
-  includes the HIP implementation and paired measurements.
+  Goldcrest is a Linux HIP inference engine for AMD Strix Halo. It continues
+  Skeptikal Strata, including Qwen4 Q8_0 prefill, two-pass Qwen3.8 Flash-Next
+  and single-pass and two-pass Muse Glimmer 1.5. The repository includes
+  the workers, build tools, numerical checks and recorded benchmarks.
 keywords:
   - AMD Strix Halo
   - gfx1151
+  - ROCm
+  - Qwen4
+  - Qwen3.8 Flash-Next
   - Muse Glimmer
   - loop adapter
   - speculative decoding
 references:
+  - type: software
+    title: Skeptikal Strata for AMD Strix Halo
+    authors:
+      - given-names: Leo
+        family-names: Stehlik
+      - name: "Francis Goldfinch (AI coding agent)"
+    repository-code: "https://github.com/LeoStehlik/skeptikal-strata"
+    version: "2026.12.4"
+    commit: "df2be964422154e92fc39b765070727326ba4300"
+    url: "https://github.com/LeoStehlik/skeptikal-strata/releases/tag/v2026.12.4"
   - type: software
     title: Strata
     authors:

@@ -1,0 +1,33 @@
+# From Skeptikal Strata to Goldcrest
+
+On 29 December 2026 we moved development to [LeoStehlik/goldcrest](https://github.com/LeoStehlik/goldcrest). The name comes from the goldcrest, *Regulus regulus*. Tiercel is the machine we test on.
+
+The source descends from [Niko Veit’s Strata](https://github.com/Niko1221/Strata). Skeptikal Strata focused on AMD Strix Halo. Goldcrest continues that work independently. We review upstream changes individually and test the ones we bring across on our hardware.
+
+## If you already run Skeptikal Strata
+
+Your existing installation can stay where it is. The move changes the project’s home. It leaves the model weights, executable names, service names, environment variables and published checksums alone. Earlier packages and their launchers still use `strata` and `STRATA_*`.
+
+- [All 21 original releases](https://github.com/LeoStehlik/skeptikal-strata/releases) retain their downloads and checksums. The last of these is [Qwen4 2026.12.4](https://github.com/LeoStehlik/skeptikal-strata/releases/tag/v2026.12.4).
+- [The previous README](https://github.com/LeoStehlik/skeptikal-strata/blob/v2026.12.4/README.md) lists the earlier benchmarks and setup instructions. [The Glimmer discussion](https://github.com/LeoStehlik/skeptikal-strata/discussions/1) records the adapter decision.
+- Open [new issues](https://github.com/LeoStehlik/goldcrest/issues) and [discussions](https://github.com/LeoStehlik/goldcrest/discussions) here. Please include the model, exact build, settings and hardware.
+
+## If you work on the source
+
+`main` starts from [`df2be964`](https://github.com/LeoStehlik/goldcrest/commit/df2be964422154e92fc39b765070727326ba4300), the commit behind `v2026.12.4` on the old `skeptikal-techie/gfx1151` branch. We kept the original commit IDs and tags. Each old branch tip is available under `legacy/`. In particular, `legacy/main` preserves the old upstream-facing branch.
+
+To keep your old checkout and inspect Goldcrest alongside it, add a second remote.
+
+```sh
+git remote add goldcrest https://github.com/LeoStehlik/goldcrest.git
+git fetch goldcrest
+git log --oneline v2026.12.4..goldcrest/main
+```
+
+For an exact historical build, check out its tag and follow that version’s instructions. GitHub’s automatically generated source archives contain the source tree. The original Linux binaries and manifests live on the [release pages](https://github.com/LeoStehlik/skeptikal-strata/releases).
+
+## Credit
+
+Goldcrest retains Strata’s MIT notice and source history. The [citation file](CITATION.cff) records the upstream base and related projects. The [model notices](notices/) and terms attached to separately downloaded weights still apply.
+
+You can [support Niko’s work on Strata](https://github.com/Niko1221/Strata#support-strata) directly. Upstream maintains its own funding links and release infrastructure.

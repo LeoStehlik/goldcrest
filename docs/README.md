@@ -1,4 +1,15 @@
-# Strata guides
+# Goldcrest guides
+
+Start with the [Linux model downloads](../README.md#run-a-model). Each link leads to the tested build and the guide for that model.
+
+- [Qwen4 Q8_0 and BF16 PLE](QWEN4_PREFILL.md)
+- [Qwen3.8 Flash-Next two-pass](SKEPTIKAL_TECHIE.md#flash-next-t2)
+- [Muse Glimmer 1.5 single-pass and two-pass](GLIMMER_ORDER.md)
+- [Source history and previous releases](../HISTORY.md)
+
+## Inherited Strata guides
+
+The following pages describe Strata’s original cross-platform distribution. Its installers, release channel and model defaults belong to upstream Strata.
 
 **New here? Start with [Install Strata](INSTALL.md).** Download the one installer for your system (Windows, Linux or Mac), or install the Terminal with one line. Both use released engine packages. This documentation is for version 0.2.34.
 

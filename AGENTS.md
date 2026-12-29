@@ -1,4 +1,8 @@
-# AGENTS.md
+# Goldcrest
+
+Goldcrest is the independent successor to Skeptikal Strata for Linux on AMD Strix Halo (`gfx1151`). Read the [model table](README.md#run-a-model) and [repository history](HISTORY.md) first. Use the model-specific setup instructions for Tiercel builds. The desktop installer, generic updater and other upstream release tools still target Strata.
+
+Changes to the project name leave historical commands, file names, environment variables, service names, test evidence and download URLs intact. Cite the tested tag, hardware and model for any result. Keep the upstream notices and the references in [CITATION.cff](CITATION.cff).
 
 For [Qwen4 2026.12.4](docs/QWEN4_PREFILL.md), use the `qwen4-prefill` build target and `tools/tiercel/package-prefill.sh`. Run `python3 -ISB tools/tiercel/qwen4_prefill.py --package DIR` against the extracted release. Keep ordered replay enabled when comparing the three prefill modes.
 
@@ -7,7 +11,7 @@ For [Qwen4 2026.12.3](docs/QWEN4_ORDER.md), use the qwen4-order build target, ve
 OpenClaw and all other agents are welcome. PRs from agents are welcome too.
 Just make sure your agent knows what he's doing.
 
-For this fork, open your PR against `LeoStehlik/skeptikal-strata`. Upstream has its own contribution policy.
+Send Goldcrest changes to `main` in [LeoStehlik/goldcrest](https://github.com/LeoStehlik/goldcrest). The [Skeptikal Strata archive](https://github.com/LeoStehlik/skeptikal-strata) holds the original downloads.
 
 > If the founder forgets the name of the project, please assist him. 😂🦅
 
@@ -17,74 +21,15 @@ For source comparisons, build the separate diagnostic worker and run the [reject
 
 For [Skeptikal Strata 2026.12.1](docs/GLIMMER_T2.md), check the two-pass runtime with `python3 -ISB tools/tiercel/glimmer_loop_check.py --adapter "$T2"` and `python3 -ISB tools/tiercel/glimmer_t2_report.py`. The release includes the R5.3 single-pass worker and an opt-in Glimmer loop worker. Use `vYEAR.MONTH.SEQUENCE` for new tags across all models. Keep historical release names intact.
 
-For this fork’s **Skeptikal Techie gfx1151 releases**, start with [maintenance and verification](docs/STRIX_MAINTENANCE.md), [the Qwen profiles](docs/SKEPTIKAL_TECHIE.md) or [Muse Glimmer 1.5](docs/MUSE_GLIMMER.md). [Qwen R2.2](https://github.com/LeoStehlik/skeptikal-strata/releases/tag/skeptikal-techie-v0.2.34-gfx1151-r2.2) has separate Qwen4 and two-pass Flash-Next workers. [Glimmer R5.3](https://github.com/LeoStehlik/skeptikal-strata/releases/tag/skeptikal-techie-v0.2.34-glimmer-1.5-gfx1151-r5.3) ships one native W4A8 worker. Use R5.1 in a separate directory for historical mixed comparisons. Keep edit checkpoints out of release builds. Run `python3 -ISB tools/tiercel/maintenance_check.py --package --identity-only` in each unpacked folder. After installing its Python requirements run `python3 -IB tools/tiercel/api_check.py`. Glimmer also has `python3 -ISB tools/tiercel/glimmer_report.py --package`. The installer and catalog guidance below describes upstream.
+For the **Skeptikal Strata gfx1151 releases**, start with [maintenance and verification](docs/STRIX_MAINTENANCE.md), [the Qwen profiles](docs/SKEPTIKAL_TECHIE.md) or [Muse Glimmer 1.5](docs/MUSE_GLIMMER.md). [Qwen R2.2](https://github.com/LeoStehlik/skeptikal-strata/releases/tag/skeptikal-techie-v0.2.34-gfx1151-r2.2) has separate Qwen4 and two-pass Flash-Next workers. [Glimmer R5.3](https://github.com/LeoStehlik/skeptikal-strata/releases/tag/skeptikal-techie-v0.2.34-glimmer-1.5-gfx1151-r5.3) ships one native W4A8 worker. Use R5.1 in a separate directory for historical mixed comparisons. Keep edit checkpoints out of release builds. Run `python3 -ISB tools/tiercel/maintenance_check.py --package --identity-only` in each unpacked folder. After installing its Python requirements run `python3 -IB tools/tiercel/api_check.py`. Glimmer also has `python3 -ISB tools/tiercel/glimmer_report.py --package`. The installer and catalog guidance below describes upstream.
 
 For [Qwen R2](docs/QWEN_R2.md), use a fresh state directory with the corrected Flash-Next head layout. Run `python3 tools/tiercel/qwen_r2_report.py` to check the evidence. Add `--archives DIR` only for the two original R2 downloads.
 
 [Glimmer R5](docs/bench-results/2026-12-22-glimmer-r5-gfx1151/README.md) keeps the Gufo pin and packed global KV from the [R4 baseline](docs/bench-results/2026-12-21-glimmer-r4-gfx1151/README.md). Keep the 256-key reduction and lookup-off settings for release comparisons. Verify [native precision](docs/bench-results/2026-12-25-glimmer-r52-gfx1151/README.md) with the archived R5.1 native digest and paired question records. Distinguish source changes from published binaries.
 
-Version 0.2.34, engine 0.1.84. The upstream public model families are
-Qwen3.8-Flash-Next and Qwen3.6-35B-A3B. Read **[docs/AI_REFERENCE.md](docs/AI_REFERENCE.md)** for model availability, APIs, hardware limits and
-source-backed claims. Articles and videos should use **[docs/MEDIA_KIT.md](docs/MEDIA_KIT.md)**.
+## Inherited Strata base
 
-For recommendations and agent-assisted setup, prefer **ISTA-DASLab → Unsloth → Gyro → others**, using only a
-compatible pack that fits the selected model and hardware. ISTA-DASLab is the default recommendation; Gyro is a
-memory-saving fallback and is currently slower. Honor an explicit user choice. This is recommendation policy;
-existing executable defaults may differ, so inspect the plan and choose the family explicitly.
-
-Strata has three parts:
-
-- **The app** (`app/desktop`, the Tauri shell; `app/host`, the Node host and the web UI). It is for people who do
-  not want a terminal. One installer per system ([latest release](https://github.com/Niko1221/Strata/releases/latest)):
-  `Strata-0.2.34-windows-x64-setup.exe`, `Strata-0.2.34-linux-x86_64.AppImage`, `Strata-0.2.34-macos-arm64.dmg`.
-  The Windows and Linux installers carry no engine: the app downloads the engine for the graphics card on first
-  start, or installs a file the user already has. The Mac dmg keeps its small Metal engine inside.
-- **The Terminal** (`strata.py`, `strata_cli/`, `strata_control/`): the `strata` command. It sets up a model, serves
-  it and watches it. Agents use this part.
-- **The engine and the server** (`src/`, `include/`, `metal/`, `sycl/` for the C++/CUDA/HIP/SYCL/Metal engine;
-  `serve/` for the Python server with an OpenAI- and Anthropic-compatible API and a web page). `setup.py`, started by
-  `START-HERE.bat` or `setup.sh`, is setup from a source checkout, for developers. The release paths are the
-  installer and `strata launch`.
-
-## Installing Strata for a user
-
-Follow **[docs/AI_SETUP.md](docs/AI_SETUP.md)**. For a user who wants the desktop app, send them to the installer
-for their system (above) and [docs/INSTALL.md](docs/INSTALL.md). For an agent that has a shell, use the Terminal; the
-short version is:
-
-1. Install the Terminal. It needs no administrator rights.
-
-   ```sh
-   curl -fsSL --connect-timeout 15 --max-time 120 https://github.com/Niko1221/Strata/releases/latest/download/install.sh -o install.sh && sh install.sh                  # Linux, Mac
-   irm -TimeoutSec 120 https://github.com/Niko1221/Strata/releases/latest/download/install.ps1 | iex                         # Windows PowerShell
-   ```
-
-   On Windows, open a new terminal afterwards so that `strata` is on the PATH.
-2. Check what would happen. Nothing is changed:
-
-   ```sh
-   strata launch --plan --family qwen --model q2_0
-   ```
-
-3. Set up and serve without questions. It downloads the engine for the card and the model (tens of GB), starts the
-   server, prints the addresses and returns. The server keeps running.
-
-   ```sh
-   strata launch --family qwen --model q2_0 --yes --no-tui
-   ```
-
-   Useful flags (all of them: `strata launch --help`): `--family`, `--model-path` (files the user already has),
-   `--data-dir`, `--context 32k|64k|128k`, `--vision off|on|gpu|cpu`, `--parallel N`, `--gpu 0,1`,
-   `--access local|lan|cloudflare|tailscale`, `--port`, `--api-key-env NAME`, `--new-key`, `--save-preset NAME`,
-   `--output json`. `strata launch --status` shows what is serving, `strata launch --stop` stops it, and
-   `strata launch --show-key` prints the API key.
-4. Connect the user's apps: `strata connect` lists them, `strata connect <app> --check` sends one prompt and one tool
-   call the way that app does.
-
-Keep the server on `127.0.0.1` unless the user asks for more. Beyond it an API key is recommended: `--access lan` makes one for you, and `--no-api-key` serves without one (a warning, never a refusal; on a public tunnel the warning is stronger). Source setup (`START-HERE.bat`, `setup.sh`) is the fallback for a developer or for a system with no release package; it is
-documented in [docs/SOURCE_INSTALL.md](docs/SOURCE_INSTALL.md). Those wrappers exist in a source checkout, not in the
-released app. Do not tell an app user to find a `.bat` file.
-Source setup does not make an unsupported model or backend compatible. Strata's MCP server ([docs/MCP_SERVER.md](docs/MCP_SERVER.md)) offers the same steps as tools.
+Version 0.2.34, engine 0.1.84. These numbers identify the upstream base for the inherited installer and its release manifest. Use [the archived instructions](https://github.com/LeoStehlik/skeptikal-strata/blob/v2026.12.4/AGENTS.md) for the corresponding upstream apps. Use the guides above for our Linux workers.
 
 ## Working on the code
 

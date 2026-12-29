@@ -1,5 +1,8 @@
 blank_issues_enabled: true
 contact_links:
-  - name: Troubleshooting and known issues
-    url: https://github.com/Niko1221/Strata/blob/main/docs/TROUBLESHOOTING.md
-    about: Symptom-to-fix table for crashes, out of memory, hangs, and port problems.
+  - name: Goldcrest setup and hardware questions
+    url: https://github.com/LeoStehlik/goldcrest/discussions
+    about: Ask about installation or share measurements from your system.
+  - name: Linux model guides
+    url: https://github.com/LeoStehlik/goldcrest#run-a-model
+    about: Find the guide for your model and the corresponding release.
