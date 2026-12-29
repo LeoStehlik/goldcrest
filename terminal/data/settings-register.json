@@ -17805,6 +17805,66 @@
    "retired_in": ""
   },
   {
+   "name": "STRATA_HALO_Q4_EXPERT_WMMA",
+   "backends": [
+    "hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/include/strata/prefill/i8_group.hpp",
+     "line": 96,
+     "backend": "hip",
+     "fn": "halo_q4_env"
+    }
+   ],
+   "parse": "flag",
+   "default_state": "off",
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [
+    "docs/QWEN4_PREFILL.md:67"
+   ],
+   "status": "opt-in",
+   "owner": "gpu-strixhalo-q4",
+   "note": "Use 128-row Q8 expert tiles on supported gfx1151 groups. Enabled in the 2026.12.4 Qwen4 package.",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
+   "name": "STRATA_HALO_Q4_GATES",
+   "backends": [
+    "hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/prefill/halo_gates.inc",
+     "line": 110,
+     "backend": "hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "int",
+   "default_state": null,
+   "code_default": "0",
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [
+    "docs/QWEN4_PREFILL.md:68"
+   ],
+   "status": "opt-in",
+   "owner": "gpu-strixhalo-q4",
+   "note": "Qwen4 BF16 projections on gfx1151. 0 uses rocBLAS, 1 compares the first call per shape, 2 compares every call. The 2026.12.4 package selects 1.",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
    "name": "STRATA_HALO_Q4_GDN_BF16",
    "backends": [
     "cuda-hip"
@@ -18724,6 +18784,66 @@
    "status": "opt-in",
    "owner": "gpu-strixhalo-q4",
    "note": "Sub-switch of STRATA_HALO_Q4=1 (fast form): opt-in (=1) to use the WMMA QSA block scorer on Strix Halo.",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
+   "name": "STRATA_HALO_Q4_SIDE_SHARED",
+   "backends": [
+    "hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/prefill/prefill.cpp",
+     "line": 7421,
+     "backend": "hip",
+     "fn": "halo_q4_env"
+    }
+   ],
+   "parse": "flag",
+   "default_state": "off",
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [
+    "docs/QWEN4_PREFILL.md:70"
+   ],
+   "status": "opt-in",
+   "owner": "gpu-strixhalo-q4",
+   "note": "Overlap the Qwen4 shared expert with routed work on a second HIP stream. Enabled by the 2026.12.4 parallel profile.",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
+   "name": "STRATA_HALO_Q4_SIDE_Z",
+   "backends": [
+    "hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/prefill/prefill.cpp",
+     "line": 6655,
+     "backend": "hip",
+     "fn": "halo_q4_env"
+    }
+   ],
+   "parse": "flag",
+   "default_state": "off",
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [
+    "docs/QWEN4_PREFILL.md:69"
+   ],
+   "status": "opt-in",
+   "owner": "gpu-strixhalo-q4",
+   "note": "Run the independent Qwen4 GDN Z projection on a second HIP stream. Enabled by the 2026.12.4 parallel profile.",
    "retire_after": "",
    "retired_in": ""
   },

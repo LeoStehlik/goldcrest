@@ -1,5 +1,7 @@
 # Skeptikal Strata v0.2.34 · Qwen4 and Flash-Next R2.2 · Linux HIP on AMD Strix Halo
 
+The current [Qwen4 2026.12.4 guide](https://github.com/LeoStehlik/skeptikal-strata/blob/v2026.12.4/docs/QWEN4_PREFILL.md) uses the runtime and weight preparation below. The R2.2 downloads here remain available for reproducing earlier measurements.
+
 **[Download Qwen R2.2](https://github.com/LeoStehlik/skeptikal-strata/releases/tag/skeptikal-techie-v0.2.34-gfx1151-r2.2) · [Maintenance notes](STRIX_MAINTENANCE.md) · [Test results](https://github.com/LeoStehlik/skeptikal-strata/tree/skeptikal-techie-v0.2.34-gfx1151-r2.2/docs/bench-results/2026-12-26-strix-api)**
 
 Download the archive and `SHA256SUMS` from the same release. Verify it in a fresh directory, then run `python3 start.py --help`. Keep your existing model files. Start Flash-Next with fresh state after upgrading. The [original v0.2.34 packages](https://github.com/LeoStehlik/skeptikal-strata/releases/tag/skeptikal-techie-v0.2.34-gfx1151) remain available for rollback.

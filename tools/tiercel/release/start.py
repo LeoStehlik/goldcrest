@@ -84,7 +84,13 @@ def cli(meta):
     else:
         p.add_argument("--ple", type=Path, required=True, help="separate BF16 engram GGUF")
         p.add_argument("--mtp", type=Path, required=True, help="native Qwen4 MTP directory")
-        if meta.get("revision") == "2026.12.3":
+        if meta.get("revision") == "2026.12.4":
+            p.add_argument("--prefill-mode", choices=("parallel", "serial", "reference"), default="parallel",
+                           help="Qwen4 prefill. parallel uses the faster kernels and a second stream. "
+                                "serial runs the same kernels on one stream. reference uses the 2026.12.3 path.")
+            p.add_argument("--verify-gates", action="store_true",
+                           help="compare every eligible BF16 projection with rocBLAS (slower)")
+        if meta.get("revision") in ("2026.12.3", "2026.12.4"):
             p.add_argument("--replay", choices=("padded", "cold", "off"), default="padded",
                            help="Qwen4 replay schedule. Use off for the R2 reuse policy.")
         p.add_argument("--hc-inject", choices=("exact", "library", "verify"),
@@ -129,6 +135,18 @@ def agent_settings(cfg, a):
 
 def policy_settings(cfg, a):
     """The launcher clears inherited engine settings. Apply explicit options to this profile only."""
+    mode = getattr(a, "prefill_mode", None)
+    if mode:
+        if mode == "reference" and a.verify_gates:
+            raise SystemExit("--verify-gates needs parallel or serial prefill")
+        if mode == "reference":
+            cfg["env"]["STRATA_HALO_Q4_EXPERT_WMMA"] = "0"
+            cfg["env"]["STRATA_HALO_Q4_GATES"] = "0"
+        elif a.verify_gates:
+            cfg["env"]["STRATA_HALO_Q4_GATES"] = "2"
+        if mode != "parallel":
+            cfg["env"]["STRATA_HALO_Q4_SIDE_Z"] = "0"
+            cfg["env"]["STRATA_HALO_Q4_SIDE_SHARED"] = "0"
     if getattr(a, "replay", None):
         cfg["env"]["STRATA_HALO_Q4_ORDERED"] = a.replay
         if a.persist_conversations and a.replay != "off":
@@ -197,6 +215,10 @@ def qwen4_settings(cfg, a, state):
 def check_qwen4_binary(exe, env):
     """The version and geometry alone cannot identify a compatible local rebuild."""
     checks = [
+        ("STRATA_HALO_Q4_EXPERT_WMMA", b"STRATA_HALO_Q4_EXPERT_WMMA", "Q8 expert tiles", "--prefill-mode reference"),
+        ("STRATA_HALO_Q4_GATES", b"STRATA_HALO_Q4_GATES", "BF16 projections", "--prefill-mode reference"),
+        ("STRATA_HALO_Q4_SIDE_Z", b"STRATA_HALO_Q4_SIDE_Z", "parallel Z projection", "--prefill-mode serial"),
+        ("STRATA_HALO_Q4_SIDE_SHARED", b"STRATA_HALO_Q4_SIDE_SHARED", "parallel shared expert", "--prefill-mode serial"),
         ("STRATA_HALO_Q4_INJECT_EXACT", b"STRATA_HALO_Q4_INJECT_EXACT", "exact HC injection", "--hc-inject library"),
         ("STRATA_HALO_Q4_DOWN_EXACT", b"strata halo_down_check", "exact HC down", "--hc-down library"),
         ("STRATA_HALO_Q4_ROUTE_PLAN", b"gfx1151 wave32 fused 256x8 router enabled", "fused routing", "--no-fused-router"),

@@ -1,12 +1,16 @@
 # Skeptikal Strata for AMD Strix Halo
 
+**[Skeptikal Strata 2026.12.4 · Qwen4 Q8_0 on Strix Halo](https://github.com/LeoStehlik/skeptikal-strata/releases/tag/v2026.12.4)** · [Install](docs/QWEN4_PREFILL.md) · [Measurements](docs/bench-results/2026-12-29-qwen4-prefill/)
+
+Cold prefill reached **2,044 tok/s at 32K** (+16.1%). At 128K the read fell from **79.32 to 68.48 seconds**. Two reads per length on one Ryzen AI Max+ 395, Q8_0 with BF16 PLE. Both builds returned identical token IDs across 131 paired requests.
+
 **[Skeptikal Strata 2026.12.3 · Qwen4 prompt replay preview](https://github.com/LeoStehlik/skeptikal-strata/releases/tag/v2026.12.3)** · [Install and measurements](docs/QWEN4_ORDER.md)
 
 Qwen4 matched fresh reads on 17/17 short replay tests, up from 10/17. Median repeat prefill was 149 ms. Changed turn boundaries triggered three full reads, raising total primer and repeat time by 19%.
 
 **[Skeptikal Strata 2026.12.2 · Glimmer 1.5 for Strix Halo](https://github.com/LeoStehlik/skeptikal-strata/releases/tag/v2026.12.2)** · [Install](docs/GLIMMER_ORDER.md#install) · [Two-pass adapter on Hugging Face](https://huggingface.co/skeptikaltechie/Muse-Glimmer-1.5-30B-INT4-Two-Pass-Loop-Adapter)
 
-[**Qwen downloads**](https://github.com/LeoStehlik/skeptikal-strata/releases/tag/skeptikal-techie-v0.2.34-gfx1151-r2.2) · [**Glimmer R5.3**](https://github.com/LeoStehlik/skeptikal-strata/releases/tag/skeptikal-techie-v0.2.34-glimmer-1.5-gfx1151-r5.3) · [Qwen setup](docs/SKEPTIKAL_TECHIE.md#runtime) · [Glimmer setup](docs/GLIMMER_ORDER.md#install) · [Local LLM Coding Bake-off](https://github.com/LeoStehlik/local-llm-coding-bakeoff)
+[**Qwen R2.2 downloads**](https://github.com/LeoStehlik/skeptikal-strata/releases/tag/skeptikal-techie-v0.2.34-gfx1151-r2.2) · [**Glimmer R5.3**](https://github.com/LeoStehlik/skeptikal-strata/releases/tag/skeptikal-techie-v0.2.34-glimmer-1.5-gfx1151-r5.3) · [Qwen setup](docs/SKEPTIKAL_TECHIE.md#runtime) · [Glimmer setup](docs/GLIMMER_ORDER.md#install) · [Local LLM Coding Bake-off](https://github.com/LeoStehlik/local-llm-coding-bakeoff)
 
 I’m Leo, the Skeptikal Techie. I maintain this independent fork of [Niko Veit’s Strata](https://github.com/Niko1221/Strata) for the Radeon 8060S in AMD’s Strix Halo. I build and test it on Tiercel, my Ryzen AI Max+ 395 with 128 GB of unified memory.
 

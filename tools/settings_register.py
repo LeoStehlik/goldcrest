@@ -208,7 +208,7 @@ def _pp_states(lines):
 def _backend_of(path: str, flavours: set[str]) -> list[str]:
     p = path
     # This include inherits the HIP-only Strix Halo guard from gemm.cu.
-    if p in ("engine/src/prefill/halo_inject.inc", "engine/src/prefill/halo_down.inc"):
+    if p in ("engine/src/prefill/halo_inject.inc", "engine/src/prefill/halo_down.inc", "engine/src/prefill/halo_gates.inc"):
         return ["hip"]
     if p.startswith("engine/sycl/src") or "/sycl/" in p:   # the Inkling 2 Mini and Hy4-Flash SYCL engines live under engine/src/<model>/sycl/
         return ["sycl"]
@@ -257,7 +257,7 @@ def _analyze(lines, i, name, fn, col):
     # The kernel compares literal strings to select library, guarded or continuous verification.
     if name == "STRATA_LOOP_VHEAD_ORDER" and short == "getenv":
         return "string", None, "tiled"
-    if name in ("STRATA_HALO_Q4_INJECT_EXACT", "STRATA_HALO_Q4_DOWN_EXACT") and short == "getenv":
+    if name in ("STRATA_HALO_Q4_INJECT_EXACT", "STRATA_HALO_Q4_DOWN_EXACT", "STRATA_HALO_Q4_GATES") and short == "getenv":
         return "int", None, "0"
     if short in ARCH_FNS:
         if short == "q4_arch_int":   # q4_arch_int("X", default_val, arch_val[, lossy])
@@ -369,6 +369,9 @@ def scan_engine():
                 if name in ("STRATA_GREEN_PREFILL_SMS", "STRATA_GREEN_PREFILL_MIN_TOKENS"):
                     backend, kind, dstate = "cuda", "int", None
                     dflt = "0" if name == "STRATA_GREEN_PREFILL_SMS" else "512"
+                # These sites are compiled only in the gfx1151 Qwen4 HIP target.
+                if name in ("STRATA_HALO_Q4_EXPERT_WMMA", "STRATA_HALO_Q4_SIDE_Z", "STRATA_HALO_Q4_SIDE_SHARED"):
+                    backend, kind, dstate, dflt = "hip", "flag", "off", "0"
                 reads[name].append({
                     "file": rel, "line": i + 1,
                     "backend": backend,

@@ -1,5 +1,7 @@
 # AGENTS.md
 
+For [Qwen4 2026.12.4](docs/QWEN4_PREFILL.md), use the `qwen4-prefill` build target and `tools/tiercel/package-prefill.sh`. Run `python3 -ISB tools/tiercel/qwen4_prefill.py --package DIR` against the extracted release. Keep ordered replay enabled when comparing the three prefill modes.
+
 For [Qwen4 2026.12.3](docs/QWEN4_ORDER.md), use the qwen4-order build target, verify with `python3 -ISB tools/tiercel/qwen4_preview.py` and package with `bash tools/tiercel/package-order.sh build-order/out/strata NEW_OUTPUT_DIR`. The R2.2 release remains available.
 
 OpenClaw and all other agents are welcome. PRs from agents are welcome too.

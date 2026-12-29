@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Build the engine pinned in the selected Skeptikal Techie package.
 set -euo pipefail
-if [[ $# -lt 2 || ( $1 != qwen4-q8-bf16 && $1 != qwen4-order && $1 != flash-next-t2 ) ]]; then
-    echo "Usage: $0 qwen4-q8-bf16|qwen4-order|flash-next-t2 NEW_BUILD_DIR [additional CMake options ...]" >&2
+if [[ $# -lt 2 || ( $1 != qwen4-q8-bf16 && $1 != qwen4-order && $1 != qwen4-prefill && $1 != flash-next-t2 ) ]]; then
+    echo "Usage: $0 qwen4-q8-bf16|qwen4-order|qwen4-prefill|flash-next-t2 NEW_BUILD_DIR [additional CMake options ...]" >&2
     exit 2
 fi
 : "${ROCM_PATH:?set ROCM_PATH to the ROCm SDK root}"
@@ -13,8 +13,8 @@ from pathlib import Path
 import sys
 root = Path(sys.argv[1])
 sys.path.insert(0, str(root / "tools/tiercel"))
-from maintenance_check import FLASH_SOURCE, Q_SOURCE, ORDER_SOURCE
-print(ORDER_SOURCE if sys.argv[2] == "qwen4-order" else FLASH_SOURCE if sys.argv[2] == "flash-next-t2" else Q_SOURCE)
+from maintenance_check import FLASH_SOURCE, Q_SOURCE, ORDER_SOURCE, FAST_SOURCE
+print(FAST_SOURCE if sys.argv[2] == "qwen4-prefill" else ORDER_SOURCE if sys.argv[2] == "qwen4-order" else FLASH_SOURCE if sys.argv[2] == "flash-next-t2" else Q_SOURCE)
 PYMETA
 )
 git -C "$root" cat-file -e "$rev^{commit}" || { echo "Fetch the tag with full history first." >&2; exit 1; }
@@ -42,9 +42,13 @@ cmake -S "$build/src/engine" -B "$build/out" -G Ninja -DCMAKE_BUILD_TYPE=Release
 for flag in STRATA_SESSION_SHA256 STRATA_SESSION_URING; do
     grep -q -- "-D$flag" "$build/out/build.ninja" || { echo "Missing $flag. Check liburing and OpenSSL development files." >&2; exit 1; }
 done
-cmake --build "$build/out" -j "${JOBS:-3}" --target strata hip_halo_inject_parity hip_halo_down_parity hip_select_long_parity hip_attn_v3_parity
+extra=()
+if [[ $name == qwen4-prefill ]]; then
+    extra=(hip_halo_q8_parity hip_halo_gates_parity)
+fi
+cmake --build "$build/out" -j "${JOBS:-3}" --target strata hip_halo_inject_parity hip_halo_down_parity hip_select_long_parity hip_attn_v3_parity "${extra[@]}"
 export LD_LIBRARY_PATH="${LD_LIBRARY_PATH:-$ROCM_PATH/lib}"
 "$build/out/strata" --version
 test "$("$build/out/strata" --geometry)" = q4_lite
 ctest --test-dir "$build/out" --output-on-failure --timeout 120 --no-tests=error \
-  -R '^hip_(halo_(down|inject)_(parity|verify)|attn_v3_parity_[01]|select_long_parity(_n3)?)$'
+  -R '^hip_(halo_(down|inject|gates|q8)_(parity|verify)|attn_v3_parity_[01]|select_long_parity(_n3)?)$'

@@ -4,7 +4,7 @@ Raw results and short reports from measurement runs, one folder per run, named b
 the Strata version, hardware and method of its own day, and none is a statement about a later release. Current numbers are in the
 [docs](../README.md) and the [README](../../README.md); how to measure is in [BENCHMARK_PROTOCOL.md](../BENCHMARK_PROTOCOL.md).
 
-This page is built by `python tools/bench_results_index.py` (`--check` fails when a folder is missing from it). 195 folders and 3 loose files, 3028 files in all.
+This page is built by `python tools/bench_results_index.py` (`--check` fails when a folder is missing from it). 196 folders and 3 loose files, 3031 files in all.
 
 
 ## 2026-09
@@ -221,6 +221,7 @@ This page is built by `python tools/bench_results_index.py` (`--check` fails whe
 | [2026-12-27-glimmer-t2-tap25](2026-12-27-glimmer-t2-tap25/) | Glimmer two-pass on Strix Halo · Which visit should feed the drafter? | 47 |
 | [2026-12-27-qwen-first-read](2026-12-27-qwen-first-read/) | Qwen4 can change its answer before the first restore | 4 |
 | [2026-12-28-qwen4-order](2026-12-28-qwen4-order/) | Qwen4 prompt order on gfx1151 | 11 |
+| [2026-12-29-qwen4-prefill](2026-12-29-qwen4-prefill/) | Qwen4 Q8_0 cold prefill and replay on gfx1151 | 3 |
 
 ## Loose files
 
