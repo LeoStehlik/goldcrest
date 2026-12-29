@@ -1,5 +1,9 @@
 # Skeptikal Strata for AMD Strix Halo
 
+> **Development has moved to [Goldcrest](https://github.com/LeoStehlik/goldcrest).**
+> This archive keeps the original [Skeptikal Strata downloads and checksums](https://github.com/LeoStehlik/skeptikal-strata/releases). Existing installations can stay as they are.
+> Please use [Goldcrest issues](https://github.com/LeoStehlik/goldcrest/issues) and [discussions](https://github.com/LeoStehlik/goldcrest/discussions) for new reports and questions. [How to follow the source](https://github.com/LeoStehlik/goldcrest/blob/main/HISTORY.md).
+
 **[Skeptikal Strata 2026.12.4 · Qwen4 Q8_0 on Strix Halo](https://github.com/LeoStehlik/skeptikal-strata/releases/tag/v2026.12.4)** · [Install](docs/QWEN4_PREFILL.md) · [Measurements](docs/bench-results/2026-12-29-qwen4-prefill/)
 
 Cold prefill reached **2,044 tok/s at 32K** (+16.1%). At 128K the read fell from **79.32 to 68.48 seconds**. Two reads per length on one Ryzen AI Max+ 395, Q8_0 with BF16 PLE. Both builds returned identical token IDs across 131 paired requests.
