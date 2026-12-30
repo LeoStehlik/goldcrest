@@ -78,8 +78,8 @@ int Gemm::halo_inject_mode() {
 Gemm::Inject Gemm::halo_inject(const uint16_t* x, int64_t ld, const uint16_t* w, float* y, float* ref,
                                int64_t t, std::string& err) {
     const int mode = halo_inject_mode();
-    if (!mode || inject_shape_ < 0 || f16_io_ || !x || !w || !y || !ref || ref == y ||
-        t < 1 || t > 4096 || (ld != 8256 && ld != 8192) || ((uintptr_t(x) | uintptr_t(w)) & 15u))
+    if (!mode || inject_shape_ < 0 || f16_io_ || !x || !w || !y || !ref || ref == y || t < 1 || t > 32768 ||
+        (ld != 8256 && ld != 8192) || ((uintptr_t(x) | uintptr_t(w)) & 15u))
         return Inject::skip;
     const int key = int(2 * t + (ld == 8256));
     const bool check = mode == 2 || inject_shape_ != key;

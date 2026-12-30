@@ -1,3 +1,4 @@
+#include "strata/core/halo_wide.hpp"
 #include "strata/core/halo_replay.hpp"
 #include "../prefill/terminal.hpp"
 #include "strata/core/dispatch_stats.hpp"
@@ -4120,6 +4121,15 @@ int main(int argc, char** argv) {
     // pipe or a file is block-buffered, so a program that dies loses every line it had already printed - which
     // turns "it crashed at step 7" into "it crashed somewhere", and the difference is a debugging session.
     std::setvbuf(stdout, nullptr, _IONBF, 0);
+#if defined(STRATA_HALO_Q4_BUILD) && defined(STRATA_USE_HIP) && defined(__linux__)
+    if (strata::core::halo_q4_wide()) {
+        // Use the CPU for embedding reads instead of spinning on GPU completion.
+        if (hipSetDeviceFlags(hipDeviceScheduleBlockingSync) != hipSuccess) {
+            (void)hipGetLastError();
+            std::fprintf(stderr, "Goldcrest: retaining the HIP device scheduling policy.\n");
+        }
+    }
+#endif
     // A requested pipelined MTP window needs deferred commits. Keep an explicit
     // self-commit choice, but prevent architecture defaults from silently overriding the request.
     if (strata::program::batch_groups::disable_default_self_commit(::strata::program::RuntimeConfig::value("STRATA_PIPED_MTP"), ::strata::program::RuntimeConfig::value("STRATA_BATCH_SELF_COMMIT"))) {
@@ -12595,7 +12605,36 @@ int main(int argc, char** argv) {
                 free_wave_bufs();
             }
         }
+#if defined(STRATA_HALO_Q4_BUILD) && defined(STRATA_USE_HIP)
+        if (strata::core::halo_q4_wide()) {
+            // Only the single-device, fully resident model has all the projections
+            // and stream ownership needed for a packed panel to stay valid.
+            if (!strata::core::halo_q4_fast() || multi_gpu || want != g.n_layers * g.n_expert || g.n_layers != 40 ||
+                g.n_expert != 256 || o.prefill_chunk != 32768 || o.ple_io != "ram") {
+                std::fprintf(stderr, "Goldcrest: wide prefill requires Qwen4-35B-A3B on one gfx1151, 10240 resident "
+                                     "experts, --prefill 32768 and --ple-io ram. Try --prefill-mode parallel.\n");
+                return 1;
+            }
+            std::fprintf(stderr,
+                         "Goldcrest: gfx1151 resident prefill, Q8_0 experts with FP16 inputs, 4096-row replay boundaries.\n");
+        }
+#endif
         for (int64_t i = 0; i < want && !wave_fill; ++i) {
+#if defined(STRATA_HALO_Q4_BUILD) && defined(__linux__) && defined(STRATA_HAVE_Q4S)
+            // Strix Halo shares physical RAM with the GPU. At 128 GB, holding both copies of all
+            // 32 GiB of resident Q8 experts beside a preloaded BF16 PLE can cause swapping during
+            // startup. Discard only completed, synchronous uploads halfway through a full fill.
+            if (i == want / 2 && want == g.n_layers * g.n_expert && srcp == &src && !src.unbuffered() && !per_layer &&
+                !fill_used_queued && !nib::any_on() && !multi_gpu && o.ple_io == "ram" && ::strata::core::halo_q4_wide()) {
+                const char* drop = ::strata::program::RuntimeConfig::value("STRATA_EVICT_VRAM_PAGE_CACHE");
+                if (drop && std::strcmp(drop, "1") == 0) {
+                    const auto bytes = src.evict_vram_resident_page_cache(
+                        [&](int64_t l, int64_t e) { return xcache.slot_of(l, e) == strata::core::kNotResident; }, nullptr);
+                    std::fprintf(stderr, "strata generate: released duplicate expert mappings for %.2f GiB at mid-fill\n",
+                                 bytes / 1073741824.0);
+                }
+            }
+#endif
             if (!per_layer && srcp == &src && src.unbuffered() && i % 64 == 0) {
                 if (ahead.valid()) ahead.get();
                 else read_batch(i);
@@ -18967,6 +19006,66 @@ int main(int argc, char** argv) {
         // runs there, on the Prefill that ran the chunk, instead of the drafter's own per-8-row pass.  The drafts' K/V
         // come from Q8_1 x Q8_0 MMQ rather than mmvq: drafts may differ, the target's tokens never.
         static const bool split_mtp_batch = strata::program::draft_kv::split_env_on(::strata::program::RuntimeConfig::value("STRATA_SPLIT_MTP_BATCH"));
+#if defined(STRATA_HALO_Q4_BUILD) && defined(STRATA_Q4_OPT) && defined(STRATA_USE_HIP)
+        // The large batch can cross ordinary prompt-cache stops. Extract
+        // their exact running state without redoing the same projections.
+        strata::core::ConversationStateSizes mark_size;
+        std::string mark_error;
+        const bool mark_sizes_ok = !multi_gpu && strata::core::conversation_state_sizes(g, mark_size, mark_error);
+        const size_t mark_tail = mark_size.tail * g.n_qsa_layers(), mark_dead = mark_size.dead * g.n_qsa_layers();
+        const size_t mark_pos = mark_size.block_pos * g.n_qsa_layers();
+        const size_t mark_bytes = mark_size.gdn + mark_size.ple + mark_tail + mark_dead + mark_pos;
+        const size_t mark_stride = (mark_bytes + 255) & ~size_t(255);
+        auto free_marks = [](uint8_t* p) {
+            if (p) (void)cudaFree(p);
+        };
+        std::unique_ptr<uint8_t, decltype(free_marks)> mark_storage(nullptr, free_marks);
+        const bool interior_marks = ::strata::core::halo_q4_wide() && mark_sizes_ok && o.prompt_cache_every >= 16384 &&
+                                    o.prefill_chunk <= 32768 && o.prefill_chunk > 4096;
+        if (interior_marks) {
+            sp.mark_plan = [&](int64_t start, int64_t rows, strata::prefill::HaloMarks& m) {
+                if (cold_order.chunk != 4096 || rows <= 4096 || rows > 32768 || pp_next_check == INT64_MAX || tile_at > 0)
+                    return;
+                int64_t next = pp_next_check;
+                bool pending = !pp_tail_saved;
+                m.first = start;
+                for (int off = 4096; off < rows; off += 4096) {
+                    const int64_t left = pp_total - start - off;
+                    const bool regular = start + off >= next;
+                    const bool tail = pending && left > std::max<int64_t>(1, o.short_read) && left <= 4096;
+                    if (!tail && !regular) continue;
+                    if (m.n >= 3) {
+                        m.n = 0;
+                        return;
+                    }
+                    m.gdn.rows[m.n++] = off;
+                    if (regular)
+                        next = strata::core::next_periodic_checkpoint(pp_check_anchor, start + off, o.prompt_cache_every);
+                    pending = pending && !tail;
+                }
+                if (!m.n) return;
+                if (!mark_storage) {
+                    uint8_t* dev = nullptr;
+                    if (cudaMalloc((void**)&dev, mark_stride * 3) != cudaSuccess) {
+                        (void)cudaGetLastError();
+                        m.n = 0;
+                        return;
+                    }
+                    mark_storage.reset(dev);
+                }
+                m.tail_size = mark_size.tail;
+                m.dead_size = mark_size.dead;
+                for (int j = 0; j < m.n; ++j) {
+                    auto* base = mark_storage.get() + j * mark_stride;
+                    m.gdn.dest[j] = (float*)base;
+                    m.ple[j] = base + mark_size.gdn;
+                    m.tail[j] = m.ple[j] + mark_size.ple;
+                    m.dead[j] = m.tail[j] + mark_tail;
+                    m.pos[j] = m.dead[j] + mark_dead;
+                }
+            };
+        }
+#endif
         sp.on_chunk = [&](const float* R_rows, int64_t T, int64_t p0, std::string& e) -> bool {
             strata::core::MtpDrafter& cur_mtp = active_mtp();
             // KVA: a chunk the late layers did not compute has no real final rows: its draft cells are neither built
@@ -19012,6 +19111,45 @@ int main(int argc, char** argv) {
                              batched ? "batched" : "token", cur_mtp.kv_state().kv_mode, (long long) T);
             // progress for the server window: PP <position reached> <prompt tokens> <ms> <fresh tokens/s>
             const int64_t done = p0 + T;
+#if defined(STRATA_HALO_Q4_BUILD) && defined(STRATA_Q4_OPT) && defined(STRATA_USE_HIP)
+            const auto& marks = sp.halo_marks;
+            if (marks.n && marks.first == p0) {
+                if (!marks.complete) {
+                    e = "incomplete Halo marks: " + std::to_string(marks.gdns) + "/" + std::to_string(marks.indexers) + "/" +
+                        std::to_string(marks.histories);
+                    return false;
+                }
+                for (int i = 0; i < marks.n; ++i) {
+                    const int64_t len = p0 + marks.gdn.rows[i];
+                    const bool regular = len >= pp_next_check;
+                    const bool tail =
+                        !pp_tail_saved && pp_total - len <= 4096 && pp_total - len > std::max<int64_t>(1, o.short_read);
+                    if (!regular && !tail) continue;
+                    const auto t = Clock::now();
+                    std::vector<ConvCheckpoint> parts(1);
+                    auto& image = parts[0];
+                    auto from_gpu = [](std::vector<uint8_t>& dst, const void* src, size_t n) {
+                        dst.resize(n);
+                        return !n || cudaMemcpy(dst.data(), src, n, cudaMemcpyDeviceToHost) == cudaSuccess;
+                    };
+                    if (!from_gpu(image.gdn, marks.gdn.dest[i], mark_size.gdn) ||
+                        !from_gpu(image.ple, marks.ple[i], mark_size.ple) || !from_gpu(image.tails, marks.tail[i], mark_tail) ||
+                        !from_gpu(image.dead, marks.dead[i], mark_dead) || !from_gpu(image.block_pos, marks.pos[i], mark_pos) ||
+                        !checkpoint_at(len, &parts, tail && !regular)) {
+                        e = "copying an interior prompt checkpoint failed";
+                        return false;
+                    }
+                    if (regular)
+                        pp_next_check = strata::core::next_periodic_checkpoint(pp_check_anchor, len, o.prompt_cache_every);
+                    if (tail) pp_tail_saved = true;
+                    if (ckpt_trace) {
+                        double ms = std::chrono::duration<double, std::milli>(Clock::now() - t).count();
+                        ++req_times.ckpts;
+                        std::fprintf(stderr, "strata trace: checkpoint at %lld: batch, save %.1f ms\n", (long long)len, ms);
+                    }
+                }
+            }
+#endif
             pp_reached = done;
             const double ms = std::chrono::duration<double, std::milli>(Clock::now() - pp_t0).count();
             std::printf("PP %lld %lld %.0f %.1f\n", (long long) done, (long long) pp_total, ms,
@@ -19024,9 +19162,11 @@ int main(int argc, char** argv) {
             const bool periodic_checkpoint = o.prompt_cache_every > 0 && done >= pp_next_check && !sp.layer_major_mid();
             // Keep the prefill's existing chunk geometry. One extra near-tail checkpoint
             // can serve a branch whose shared prefix ends before the final cached state.
-            const bool tail_checkpoint = (o.prompt_cache_tail || cold_order.chunk > 0) && o.prompt_cache > 0 && o.prompt_cache_every > 0 &&
-                !multi_gpu && !pp_tail_saved && pp_total - done > std::max<int64_t>(1, o.short_read) &&
-                pp_total - done <= T &&   // this chunk's real size (--prefill auto chunks differ from o.prefill_chunk)
+            const bool tail_checkpoint =
+                (o.prompt_cache_tail || cold_order.chunk > 0) && o.prompt_cache > 0 && o.prompt_cache_every > 0 && !multi_gpu &&
+                !pp_tail_saved && pp_total - done > std::max<int64_t>(1, o.short_read) &&
+                pp_total - done <=
+                    (::strata::core::halo_q4_wide() && cold_order.chunk > 0 ? std::min(T, cold_order.chunk) : T) &&
                 !sp.layer_major_mid();
             if (periodic_checkpoint || tail_checkpoint) {
                 bool saved = false;
@@ -26730,7 +26870,13 @@ int main(int argc, char** argv) {
                 // Compute the ordinary checkpoint-enabled cold plan even when
                 // the caller wants no state retained after this request.
                 cold_splits = split_prompt(0, 0, false, -1, true);
-                cold_order.chunk = o.prefill_chunk;
+                // Preserve the 4096-token reuse grid when the resident gfx1151
+                // reader batches up to eight slabs. Cache hits must still land on
+                // a full slab, a planned cut or the exact padded suffix.
+                cold_order.chunk = (::strata::core::halo_q4_wide() && o.prefill_chunk >= 8192 && o.prefill_chunk <= 32768 &&
+                                    o.prefill_chunk % 4096 == 0)
+                                       ? 4096
+                                       : o.prefill_chunk;
                 cold_order.cuts = cold_splits;
                 std::sort(cold_order.cuts.begin(), cold_order.cuts.end());
             }
@@ -30847,6 +30993,31 @@ int main(int argc, char** argv) {
                     std::sort(cuts.begin(), cuts.end());
                     cuts.erase(std::unique(cuts.begin(), cuts.end()), cuts.end());
                 }
+            }
+            // Keep the final partial slab on the same kernels for both a
+            // fresh read and a resumed prefix. A turn boundary can fall a
+            // few tokens before n-1. Work with the real end of *each* piece.
+            if (::strata::core::halo_q4_wide() && ordered && cold_order.chunk == 4096 && o.prefill_chunk > cold_order.chunk &&
+                reread_to <= 0 && tile_at <= 0) {
+                std::vector<int64_t> aligned;
+                int64_t start = read_from;
+                for (const int64_t stop : cuts) {
+                    if (stop <= start) continue;
+                    const int64_t width = stop - start;
+                    const int64_t tail = std::max<int64_t>(0, std::min<int64_t>(width - 1, req_short_read)) + 1;
+                    if (width % cold_order.chunk >= 4089) {
+                        aligned.push_back(stop);
+                        start = stop;
+                        continue;
+                    }
+                    if (width > cold_order.chunk && width > tail && width % cold_order.chunk) {
+                        const int64_t lead = (width - tail) / cold_order.chunk * cold_order.chunk;
+                        if (lead && lead % o.prefill_chunk) aligned.push_back(start + lead);
+                    }
+                    aligned.push_back(stop);
+                    start = stop;
+                }
+                cuts.swap(aligned);
             }
             int64_t at = read_from;
             // STRATA_ADMIT_MERGE_FIRST: the last part, when it goes through the windows, leaves its last tokens (up to

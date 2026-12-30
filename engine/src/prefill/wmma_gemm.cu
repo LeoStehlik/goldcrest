@@ -1,3 +1,5 @@
+#include "strata/core/halo_wide.hpp"
+#include "strata/prefill/halo_marks.hpp"
 #include "strata/core/halo_replay.hpp"
 // src/prefill/wmma_gemm.cu - RDNA3 WMMA FP16 & BF16 GEMM for Strata prefill (gfx1100).
 //
@@ -407,7 +409,10 @@ __global__ void __launch_bounds__(256) kernel(const _Float16* __restrict__ X, co
                 const int m = m0 + 64 * wm + 16 * i + 2 * e + hi;
                 if (m < M) {
                     float* y = Y + (size_t) m * ldy + n;
-                    *y = accumulate ? *y + acc[i][j][e] : acc[i][j][e];
+                    if (accumulate)
+                        *y += acc[i][j][e];
+                    else
+                        __builtin_nontemporal_store(acc[i][j][e], y);
                 }
             }
         }
@@ -494,7 +499,10 @@ __global__ void __launch_bounds__(256) kernel_bk64(const _Float16* __restrict__ 
                 const int m = m0 + 64 * wm + 16 * i + 2 * e + hi;
                 if (m < M) {
                     float* y = Y + (size_t) m * ldy + n;
-                    *y = accumulate ? *y + acc[i][j][e] : acc[i][j][e];
+                    if (accumulate)
+                        *y += acc[i][j][e];
+                    else
+                        __builtin_nontemporal_store(acc[i][j][e], y);
                 }
             }
         }
@@ -671,7 +679,515 @@ __global__ void __launch_bounds__(HX_NT) kernel_hcd_exact(const uint16_t* __rest
         }
 #endif
 }
+#if defined(STRATA_HALO_Q4_BUILD)
+__device__ __forceinline__ void q8_barrier() {
+    __builtin_amdgcn_fence(__ATOMIC_RELEASE, "workgroup", "local");
+    asm volatile("s_waitcnt lgkmcnt(0)" ::: "memory");
+    __builtin_amdgcn_s_barrier();
+    __builtin_amdgcn_fence(__ATOMIC_ACQUIRE, "workgroup", "local");
+}
+template <bool Shared = false>
+__global__ void __launch_bounds__(256)
+    halo_panel(const _Float16* __restrict__ X, const _Float16* __restrict__ W, float* __restrict__ Y, int M, int N, int K,
+               int ldy, int accumulate, int ldx, int ldw, const _Float16* other = nullptr, _Float16* mid = nullptr) {
+#if defined(__gfx1100__) || defined(__gfx1101__) || defined(__gfx1102__) || defined(__gfx1103__) || defined(__gfx1150__) ||    \
+    defined(__gfx1151__)
+    constexpr int BN = 256, WN = 64, BK64 = 64, LDK64 = BK64 + 8;
+    __shared__ __align__(16) _Float16 sA[BM][LDK64];
+    __shared__ __align__(16) _Float16 sB[BN][LDK64];
+    const int tid = threadIdx.x, lane = tid & 31, wave = tid >> 5, l16 = lane & 15, hi = lane >> 4;
+    const int wm = wave & 1, wn = wave >> 1;
+    const int num_m = (M + BM - 1) / BM, num_n = (N + BN - 1) / BN, b = blockIdx.x;
+    const int nt = b / (8 * num_m), aa = b % (8 * num_m), size = min(8, num_n - nt * 8);
+    const int n0 = (nt * 8 + aa % size) * BN, m0 = (aa / size) * 128;
+    const int sr = tid >> 3, sq = tid & 7; // 32 rows per pass, 8 x 8 halves per row
+    auto ldA = [&](int k0, int r) -> uint4 {
+        return *reinterpret_cast<const uint4*>(X + k0 * ((M + 127) & -128) + max(0, min(m0 + r, M - 1)) * 64 + 8 * sq);
+    };
+    auto ldB = [&](int k0, int r) -> uint4 {
+        if constexpr (Shared) {
+            const _Float16* src = (r & 32) ? other : W;
+            const int z = n0 / 2 + (r / 64) * 32 + (r & 31);
+            return *reinterpret_cast<const uint4*>(src + z * ldw + k0 + 8 * sq);
+        }
+        return *reinterpret_cast<const uint4*>(W + (size_t)min(n0 + r, N - 1) * ldw + k0 + 8 * sq);
+    };
+    uint4 ra0, ra1, ra2, ra3, rb0, rb1, rb2, rb3, rb4, rb5, rb6, rb7;
+    auto load = [&](int k0) {
+        ra0 = ldA(k0, sr);
+        ra1 = ldA(k0, sr + 32);
+        ra2 = ldA(k0, sr + 64);
+        ra3 = ldA(k0, sr + 96);
+        rb0 = ldB(k0, sr);
+        rb1 = ldB(k0, sr + 32);
+        rb2 = ldB(k0, sr + 64);
+        rb3 = ldB(k0, sr + 96);
+        rb4 = ldB(k0, sr + 128);
+        rb5 = ldB(k0, sr + 160);
+        rb6 = ldB(k0, sr + 192);
+        rb7 = ldB(k0, sr + 224);
+    };
+    auto store = [&]() {
+        *reinterpret_cast<uint4*>(&sA[sr][8 * sq]) = ra0;
+        *reinterpret_cast<uint4*>(&sA[sr + 32][8 * sq]) = ra1;
+        *reinterpret_cast<uint4*>(&sA[sr + 64][8 * sq]) = ra2;
+        *reinterpret_cast<uint4*>(&sA[sr + 96][8 * sq]) = ra3;
+        *reinterpret_cast<uint4*>(&sB[sr][8 * sq]) = rb0;
+        *reinterpret_cast<uint4*>(&sB[sr + 32][8 * sq]) = rb1;
+        *reinterpret_cast<uint4*>(&sB[sr + 64][8 * sq]) = rb2;
+        *reinterpret_cast<uint4*>(&sB[sr + 96][8 * sq]) = rb3;
+        *reinterpret_cast<uint4*>(&sB[sr + 128][8 * sq]) = rb4;
+        *reinterpret_cast<uint4*>(&sB[sr + 160][8 * sq]) = rb5;
+        *reinterpret_cast<uint4*>(&sB[sr + 192][8 * sq]) = rb6;
+        *reinterpret_cast<uint4*>(&sB[sr + 224][8 * sq]) = rb7;
+    };
+    f8 acc[4][4];
+#pragma unroll
+    for (int i = 0; i < 4; ++i)
+#pragma unroll
+        for (int j = 0; j < 4; ++j)
+            acc[i][j] = f8{0, 0, 0, 0, 0, 0, 0, 0};
+    load(0);
+    store();
+    q8_barrier();
+    const int ar = 64 * wm + l16, br = WN * wn + l16;
+    for (int k0 = 0; k0 < K; k0 += BK64) {
+        const bool more = k0 + BK64 < K;
+        if (more) load(k0 + BK64);
+#pragma unroll
+        for (int ks = 0; ks < BK64; ks += 16) {
+            const h16 a0 = frag(&sA[ar][ks]), a1 = frag(&sA[ar + 16][ks]), a2 = frag(&sA[ar + 32][ks]),
+                      a3 = frag(&sA[ar + 48][ks]);
+            const h16 b0 = frag(&sB[br][ks]), b1 = frag(&sB[br + 16][ks]), b2 = frag(&sB[br + 32][ks]),
+                      b3 = frag(&sB[br + 48][ks]);
+#define PFG_ROW(i, a)                                                                                                          \
+    acc[i][0] = __builtin_amdgcn_wmma_f32_16x16x16_f16_w32(a, b0, acc[i][0]);                                                  \
+    acc[i][1] = __builtin_amdgcn_wmma_f32_16x16x16_f16_w32(a, b1, acc[i][1]);                                                  \
+    acc[i][2] = __builtin_amdgcn_wmma_f32_16x16x16_f16_w32(a, b2, acc[i][2]);                                                  \
+    acc[i][3] = __builtin_amdgcn_wmma_f32_16x16x16_f16_w32(a, b3, acc[i][3]);
+            PFG_ROW(0, a0) PFG_ROW(1, a1) PFG_ROW(2, a2) PFG_ROW(3, a3)
+#undef PFG_ROW
+        }
+        if (more) {
+            q8_barrier(); // every wave is done reading the tile
+            store();
+            q8_barrier();
+        }
+    }
+    if constexpr (Shared) {
+#pragma unroll
+        for (int i = 0; i < 4; i++) {
+#pragma unroll
+            for (int j = 0; j < 2; j++) {
+                const int d = n0 / 2 + 32 * wn + 16 * j + l16;
+#pragma unroll
+                for (int e = 0; e < 8; e++) {
+                    const int m = m0 + 64 * wm + 16 * i + 2 * e + hi;
+                    if (m >= M) continue;
+                    const float g = acc[i][j][e];
+                    const float v = g / (1.f + __expf(-g)) * acc[i][j + 2][e];
+                    mid[m * 512 + d] = (_Float16)(isnan(v) ? v : fminf(65504.f, fmaxf(-65504.f, v)));
+                }
+            }
+        }
+    } else {
+#pragma unroll
+        for (int i = 0; i < 4; ++i)
+#pragma unroll
+            for (int j = 0; j < 4; ++j) {
+                const int n = n0 + WN * wn + 16 * j + l16;
+                if (n >= N) continue;
+#pragma unroll
+                for (int e = 0; e < 8; ++e) {
+                    const int m = m0 + 64 * wm + 16 * i + 2 * e + hi;
+                    if (m < M) {
+                        float* y = Y + (size_t)m * ldy + n;
+                        if (accumulate)
+                            *y += acc[i][j][e];
+                        else
+                            __builtin_nontemporal_store(acc[i][j][e], y);
+                    }
+                }
+            }
+    }
+#endif
+}
+__global__ void __launch_bounds__(256)
+    halo_conv_proj(const _Float16* __restrict__ X, const _Float16* __restrict__ W, float* __restrict__ Y, int M, int N, int K,
+                   int ldy, int accumulate, int ldx, int ldw, const float* __restrict__ hist, const float* __restrict__ w,
+                   float* __restrict__ end) {
+#if defined(__gfx1100__) || defined(__gfx1101__) || defined(__gfx1102__) || defined(__gfx1103__) || defined(__gfx1150__) ||    \
+    defined(__gfx1151__)
+    constexpr int BN = 256, WN = 64, BK64 = 64, LDK64 = BK64 + 8;
+
+    union Work {
+        struct {
+            _Float16 a[BM][LDK64], b[BN][LDK64];
+        } mat;
+        struct {
+            float data[16][BN + 16], sq[16][8];
+        } conv;
+    };
+    __shared__ __align__(16) Work U;
+    auto& sA = U.mat.a;
+    auto& sB = U.mat.b;
+    const int tid = threadIdx.x, lane = tid & 31, wave = tid >> 5, l16 = lane & 15, hi = lane >> 4;
+    const int wm = wave & 1, wn = wave >> 1;
+    const int num_m = (M + 124) / 125, num_n = (N + BN - 1) / BN, b = blockIdx.x;
+    const int group = b / (GM * num_n), first_m = group * GM, gsize = min(GM, num_m - first_m);
+    const int m0 = (first_m + (b % (GM * num_n)) % gsize) * 125 - 3, n0 = ((b % (GM * num_n)) / gsize) * BN;
+    const int sr = tid >> 3, sq = tid & 7; // 32 rows per pass, 8 x 8 halves per row
+    auto ldA = [&](int k0, int r) -> uint4 {
+        return *reinterpret_cast<const uint4*>(X + (size_t)max(0, min(m0 + r, M - 1)) * ldx + k0 + 8 * sq);
+    };
+    auto ldB = [&](int k0, int r) -> uint4 {
+        return *reinterpret_cast<const uint4*>(W + (size_t)min(n0 + r, N - 1) * ldw + k0 + 8 * sq);
+    };
+    uint4 ra0, ra1, ra2, ra3, rb0, rb1, rb2, rb3, rb4, rb5, rb6, rb7;
+    auto load = [&](int k0) {
+        ra0 = ldA(k0, sr);
+        ra1 = ldA(k0, sr + 32);
+        ra2 = ldA(k0, sr + 64);
+        ra3 = ldA(k0, sr + 96);
+        rb0 = ldB(k0, sr);
+        rb1 = ldB(k0, sr + 32);
+        rb2 = ldB(k0, sr + 64);
+        rb3 = ldB(k0, sr + 96);
+        rb4 = ldB(k0, sr + 128);
+        rb5 = ldB(k0, sr + 160);
+        rb6 = ldB(k0, sr + 192);
+        rb7 = ldB(k0, sr + 224);
+    };
+    auto store = [&]() {
+        *reinterpret_cast<uint4*>(&sA[sr][8 * sq]) = ra0;
+        *reinterpret_cast<uint4*>(&sA[sr + 32][8 * sq]) = ra1;
+        *reinterpret_cast<uint4*>(&sA[sr + 64][8 * sq]) = ra2;
+        *reinterpret_cast<uint4*>(&sA[sr + 96][8 * sq]) = ra3;
+        *reinterpret_cast<uint4*>(&sB[sr][8 * sq]) = rb0;
+        *reinterpret_cast<uint4*>(&sB[sr + 32][8 * sq]) = rb1;
+        *reinterpret_cast<uint4*>(&sB[sr + 64][8 * sq]) = rb2;
+        *reinterpret_cast<uint4*>(&sB[sr + 96][8 * sq]) = rb3;
+        *reinterpret_cast<uint4*>(&sB[sr + 128][8 * sq]) = rb4;
+        *reinterpret_cast<uint4*>(&sB[sr + 160][8 * sq]) = rb5;
+        *reinterpret_cast<uint4*>(&sB[sr + 192][8 * sq]) = rb6;
+        *reinterpret_cast<uint4*>(&sB[sr + 224][8 * sq]) = rb7;
+    };
+    f8 acc[4][4];
+#pragma unroll
+    for (int i = 0; i < 4; ++i)
+#pragma unroll
+        for (int j = 0; j < 4; ++j)
+            acc[i][j] = f8{0, 0, 0, 0, 0, 0, 0, 0};
+    load(0);
+    store();
+    q8_barrier();
+    const int ar = 64 * wm + l16, br = WN * wn + l16;
+    for (int k0 = 0; k0 < K; k0 += BK64) {
+        const bool more = k0 + BK64 < K;
+        if (more) load(k0 + BK64);
+#pragma unroll
+        for (int ks = 0; ks < BK64; ks += 16) {
+            const h16 a0 = frag(&sA[ar][ks]), a1 = frag(&sA[ar + 16][ks]), a2 = frag(&sA[ar + 32][ks]),
+                      a3 = frag(&sA[ar + 48][ks]);
+            const h16 b0 = frag(&sB[br][ks]), b1 = frag(&sB[br + 16][ks]), b2 = frag(&sB[br + 32][ks]),
+                      b3 = frag(&sB[br + 48][ks]);
+#define PFG_ROW(i, a)                                                                                                          \
+    acc[i][0] = __builtin_amdgcn_wmma_f32_16x16x16_f16_w32(a, b0, acc[i][0]);                                                  \
+    acc[i][1] = __builtin_amdgcn_wmma_f32_16x16x16_f16_w32(a, b1, acc[i][1]);                                                  \
+    acc[i][2] = __builtin_amdgcn_wmma_f32_16x16x16_f16_w32(a, b2, acc[i][2]);                                                  \
+    acc[i][3] = __builtin_amdgcn_wmma_f32_16x16x16_f16_w32(a, b3, acc[i][3]);
+            PFG_ROW(0, a0) PFG_ROW(1, a1) PFG_ROW(2, a2) PFG_ROW(3, a3)
+#undef PFG_ROW
+        }
+        if (more) {
+            q8_barrier(); // every wave is done reading the tile
+            store();
+            q8_barrier();
+        }
+    }
+
+    constexpr int L = 16;
+    auto& data = U.conv.data;
+    auto& ps = U.conv.sq;
+    const int c = n0 + tid;
+    const bool qk = c < 4096;
+    const float4 wt = *((const float4*)w + c);
+    float v0 = 0, v1 = 0, v2 = 0;
+    const auto tbase = m0;
+#pragma unroll 1
+    for (int u = 0; u < 128; u += L) {
+        q8_barrier();
+        if (u / 64 == wm) {
+#pragma unroll
+            for (int i = 0; i < 4; i++)
+                if (i * 16 / L == u % 64 / L) {
+#pragma unroll
+                    for (int j = 0; j < 4; j++) {
+#pragma unroll
+                        for (int e = 0; e < 8; e++)
+                            data[(i * 16 + e * 2 + hi) % L][WN * wn + 16 * j + l16] = acc[i][j][e];
+                    }
+                }
+        }
+        q8_barrier();
+        float vs[L];
+#pragma unroll
+        for (int i = 0; i < L; i++) {
+            const int t = tbase + u + i;
+            const float x = (t < 0) ? hist[c * 3 + t + 3] : data[i][tid];
+            if (t >= M - 3 && t < M) end[(t - (M - 3)) * N + c] = x;
+            const float h = __fmaf_rn(x, wt.w, __fmaf_rn(v2, wt.z, __fmaf_rn(v0, wt.x, __fmul_rn(v1, wt.y))));
+            v0 = v1;
+            v1 = v2;
+            v2 = x;
+            const float v = h / (1.0f + __expf(-h));
+            if (qk) {
+                float sq = __fmaf_rn(v, v, __shfl_xor(__fmul_rn(v, v), 16));
+#pragma unroll
+                for (int o = 8; o > 0; o >>= 1)
+                    sq = __fadd_rn(sq, __shfl_xor(sq, o));
+                if (lane == 0) ps[i][wave] = sq;
+            }
+            vs[i] = v;
+        }
+        if (qk) q8_barrier();
+#pragma unroll
+        for (int i = 0; i < L; i++) {
+            const int t = tbase + u + i;
+            const int wbase = wave & 4;
+            if (u + i >= 3 && t < M) {
+                float v = vs[i];
+                if (qk) v *= rsqrtf(ps[i][wbase] + ps[i][wbase + 1] + ps[i][wbase + 2] + ps[i][wbase + 3] + 1.e-6f);
+                Y[t * N + c] = v;
+            }
+        }
+    }
+#endif
+}
+
+template <bool Packed>
+__global__ void __launch_bounds__(256)
+    halo_panel_conv(const _Float16* __restrict__ X, const _Float16* __restrict__ W, float* __restrict__ Y, int M, int N, int K,
+                    int ldy, int accumulate, int ldx, int ldw, const float* __restrict__ hist, const float* __restrict__ w,
+                    float* __restrict__ end, strata::prefill::HaloGdnMarks marks) {
+#if defined(__gfx1100__) || defined(__gfx1101__) || defined(__gfx1102__) || defined(__gfx1103__) || defined(__gfx1150__) ||    \
+    defined(__gfx1151__)
+    constexpr int BN = 256, WN = 64, BK64 = 64, LDK64 = BK64 + 8;
+
+    union Work {
+        struct {
+            _Float16 a[BM][LDK64], b[BN][LDK64];
+        } mat;
+        struct {
+            float data[16][BN + 16], sq[16][8];
+        } conv;
+    };
+    __shared__ __align__(16) Work U;
+    auto& sA = U.mat.a;
+    auto& sB = U.mat.b;
+    const int tid = threadIdx.x, lane = tid & 31, wave = tid >> 5, l16 = lane & 15, hi = lane >> 4;
+    const int wm = wave & 1, wn = wave >> 1;
+    const int num_m = (M + 124) / 125, num_n = (N + BN - 1) / BN, b = blockIdx.x;
+    const int nt = b / (16 * num_m), aa = b % (16 * num_m), size = min(16, num_n - nt * 16);
+    const int n0 = (nt * 16 + aa % size) * BN, m0 = (aa / size) * 125 - 3;
+    const int sr = tid >> 3, sq = tid & 7; // 32 rows per pass, 8 x 8 halves per row
+    auto ldA = [&](int k0, int r) -> uint4 {
+        return *reinterpret_cast<const uint4*>(X + k0 * ((M + 127) & -128) + max(0, min(m0 + r, M - 1)) * 64 + 8 * sq);
+    };
+    auto ldB = [&](int k0, int r) -> uint4 {
+        return *reinterpret_cast<const uint4*>(W + (size_t)min(n0 + r, N - 1) * ldw + k0 + 8 * sq);
+    };
+    uint4 ra0, ra1, ra2, ra3, rb0, rb1, rb2, rb3, rb4, rb5, rb6, rb7;
+    auto load = [&](int k0) {
+        ra0 = ldA(k0, sr);
+        ra1 = ldA(k0, sr + 32);
+        ra2 = ldA(k0, sr + 64);
+        ra3 = ldA(k0, sr + 96);
+        rb0 = ldB(k0, sr);
+        rb1 = ldB(k0, sr + 32);
+        rb2 = ldB(k0, sr + 64);
+        rb3 = ldB(k0, sr + 96);
+        rb4 = ldB(k0, sr + 128);
+        rb5 = ldB(k0, sr + 160);
+        rb6 = ldB(k0, sr + 192);
+        rb7 = ldB(k0, sr + 224);
+    };
+    auto store = [&]() {
+        *reinterpret_cast<uint4*>(&sA[sr][8 * sq]) = ra0;
+        *reinterpret_cast<uint4*>(&sA[sr + 32][8 * sq]) = ra1;
+        *reinterpret_cast<uint4*>(&sA[sr + 64][8 * sq]) = ra2;
+        *reinterpret_cast<uint4*>(&sA[sr + 96][8 * sq]) = ra3;
+        *reinterpret_cast<uint4*>(&sB[sr][8 * sq]) = rb0;
+        *reinterpret_cast<uint4*>(&sB[sr + 32][8 * sq]) = rb1;
+        *reinterpret_cast<uint4*>(&sB[sr + 64][8 * sq]) = rb2;
+        *reinterpret_cast<uint4*>(&sB[sr + 96][8 * sq]) = rb3;
+        *reinterpret_cast<uint4*>(&sB[sr + 128][8 * sq]) = rb4;
+        *reinterpret_cast<uint4*>(&sB[sr + 160][8 * sq]) = rb5;
+        *reinterpret_cast<uint4*>(&sB[sr + 192][8 * sq]) = rb6;
+        *reinterpret_cast<uint4*>(&sB[sr + 224][8 * sq]) = rb7;
+    };
+    f8 acc[4][4];
+#pragma unroll
+    for (int i = 0; i < 4; ++i)
+#pragma unroll
+        for (int j = 0; j < 4; ++j)
+            acc[i][j] = f8{0, 0, 0, 0, 0, 0, 0, 0};
+    load(0);
+    store();
+    q8_barrier();
+    const int ar = 64 * wm + l16, br = WN * wn + l16;
+    for (int k0 = 0; k0 < K; k0 += BK64) {
+        const bool more = k0 + BK64 < K;
+        if (more) load(k0 + BK64);
+#pragma unroll
+        for (int ks = 0; ks < BK64; ks += 16) {
+            const h16 a0 = frag(&sA[ar][ks]), a1 = frag(&sA[ar + 16][ks]), a2 = frag(&sA[ar + 32][ks]),
+                      a3 = frag(&sA[ar + 48][ks]);
+            const h16 b0 = frag(&sB[br][ks]), b1 = frag(&sB[br + 16][ks]), b2 = frag(&sB[br + 32][ks]),
+                      b3 = frag(&sB[br + 48][ks]);
+#define PFG_ROW(i, a)                                                                                                          \
+    acc[i][0] = __builtin_amdgcn_wmma_f32_16x16x16_f16_w32(a, b0, acc[i][0]);                                                  \
+    acc[i][1] = __builtin_amdgcn_wmma_f32_16x16x16_f16_w32(a, b1, acc[i][1]);                                                  \
+    acc[i][2] = __builtin_amdgcn_wmma_f32_16x16x16_f16_w32(a, b2, acc[i][2]);                                                  \
+    acc[i][3] = __builtin_amdgcn_wmma_f32_16x16x16_f16_w32(a, b3, acc[i][3]);
+            PFG_ROW(0, a0) PFG_ROW(1, a1) PFG_ROW(2, a2) PFG_ROW(3, a3)
+#undef PFG_ROW
+        }
+        if (more) {
+            q8_barrier(); // every wave is done reading the tile
+            store();
+            q8_barrier();
+        }
+    }
+
+    constexpr int L = 16;
+    auto& data = U.conv.data;
+    auto& ps = U.conv.sq;
+    const int c = n0 + tid;
+    const bool qk = c < 4096;
+    const float4 wt = *((const float4*)w + c);
+    float v0 = 0, v1 = 0, v2 = 0;
+    const auto tbase = m0;
+    int save_at = 0;
+    float* save_out = nullptr;
+#pragma unroll
+    for (int j = 0; j < 3; j++) {
+        const int stop = marks.rows[j];
+        if (stop && stop > m0 + 3 && stop - 3 < m0 + 128) {
+            save_at = stop;
+            save_out = marks.dest[j] + 128 * 32 * 128;
+        }
+    }
+#pragma unroll 1
+    for (int u = 0; u < 128; u += L) {
+        q8_barrier();
+        if (u / 64 == wm) {
+#pragma unroll
+            for (int i = 0; i < 4; i++)
+                if (i * 16 / L == u % 64 / L) {
+#pragma unroll
+                    for (int j = 0; j < 4; j++) {
+#pragma unroll
+                        for (int e = 0; e < 8; e++)
+                            data[(i * 16 + e * 2 + hi) % L][WN * wn + 16 * j + l16] = acc[i][j][e];
+                    }
+                }
+        }
+        q8_barrier();
+        float vs[L];
+#pragma unroll
+        for (int i = 0; i < L; i++) {
+            const int t = tbase + u + i;
+            const float x = (t < 0) ? hist[c * 3 + t + 3] : data[i][tid];
+            if (t >= M - 3 && t < M) end[(t - (M - 3)) * N + c] = x;
+            const float h = __fmaf_rn(x, wt.w, __fmaf_rn(v2, wt.z, __fmaf_rn(v0, wt.x, __fmul_rn(v1, wt.y))));
+            v0 = v1;
+            v1 = v2;
+            v2 = x;
+            const float v = h / (1.0f + __expf(-h));
+            if (qk) {
+                float sq = __fmaf_rn(v, v, __shfl_xor(__fmul_rn(v, v), 16));
+#pragma unroll
+                for (int o = 8; o > 0; o >>= 1)
+                    sq = __fadd_rn(sq, __shfl_xor(sq, o));
+                if (lane == 0) ps[i][wave] = sq;
+            }
+            vs[i] = v;
+        }
+        if (save_at && tbase + u + L > save_at - 3 && tbase + u < save_at) {
+            for (int j = 0; j < 3; ++j) {
+                const int ix = save_at - 3 + j - tbase;
+                if (ix >= 3 && ix >= u && ix < u + L) save_out[c * 3 + j] = data[ix - u][tid];
+            }
+        }
+        if (qk) q8_barrier();
+#pragma unroll
+        for (int i = 0; i < L; i++) {
+            const int t = tbase + u + i;
+            const int wbase = wave & 4;
+            if (u + i >= 3 && t < M) {
+                float v = vs[i];
+                if (qk) v *= rsqrtf(ps[i][wbase] + ps[i][wbase + 1] + ps[i][wbase + 2] + ps[i][wbase + 3] + 1.e-6f);
+                if constexpr (Packed) {
+                    int j = (t & ~15) * 4096 + ((c & 4095) / 128) * 16 * 128 + (t & 15) * 128 + (c & 127);
+                    if (qk)
+                        __builtin_nontemporal_store((_Float16)v, reinterpret_cast<_Float16*>(Y) + j);
+                    else
+                        __builtin_nontemporal_store(v, Y + ((M + 15) & -16) * 2048 + j);
+                } else
+                    Y[t * N + c] = v;
+            }
+        }
+    }
+#endif
+}
+
+__global__ void halo_history(float* hist, const float* end) {
+    const int c = blockIdx.x * 128 + threadIdx.x;
+#pragma unroll
+    for (int t = 0; t < 3; ++t)
+        hist[c * 3 + t] = end[t * 8192 + c];
+}
+#endif
 }  // namespace pfg
+#if defined(STRATA_HALO_Q4_BUILD)
+
+__global__ void halo_panel_copy(const uint4* in, uint4* out, int n, int pad) {
+    const int i = blockIdx.x * 256 + threadIdx.x;
+    const int row = blockIdx.x;
+    out[(threadIdx.x / 8) * (pad * 8) + row * 8 + (i & 7)] = in[i];
+}
+bool halo_panel_pack(const uint16_t* x, uint16_t* xp, int rows, void* stream) {
+    halo_panel_copy<<<rows, 256, 0, (hipStream_t)stream>>>((const uint4*)x, (uint4*)xp, rows, (rows + 127) & -128);
+    return hipGetLastError() == hipSuccess;
+}
+bool halo_shared_panel(const uint16_t* x, const uint16_t* g, const uint16_t* u, uint16_t* out, int nr, void* stream) {
+    pfg::halo_panel<true><<<4 * ((nr + 127) / 128), 256, 0, (hipStream_t)stream>>>(
+        (const _Float16*)x, (const _Float16*)g, nullptr, nr, 1024, 2048, 0, 0, 2048, 2112, (const _Float16*)u, (_Float16*)out);
+    return hipGetLastError() == hipSuccess;
+}
+bool halo_panel_mul(const uint16_t* x, const uint16_t* w, float* o, int rows, int n, void* stream) {
+    pfg::halo_panel<<<((rows + 127) / 128) * (n / 256), 256, 0, (hipStream_t)stream>>>((const _Float16*)x, (const _Float16*)w,
+                                                                                       o, rows, n, 2048, n, 0, 2048, 2112);
+    return hipGetLastError() == hipSuccess;
+}
+bool halo_conv_gdn(const uint16_t* x, const uint16_t* weights, float* h, int rows, float* hist, const float* w, float* end,
+                   void* stream, bool packed, bool stripe, strata::prefill::HaloGdnMarks marks) {
+    const auto st = (hipStream_t)stream;
+    if (stripe)
+        pfg::halo_panel_conv<true><<<((rows + 124) / 125) * 32, 256, 0, st>>>(
+            (const _Float16*)x, (const _Float16*)weights, h, rows, 8192, 2048, 8192, 0, 2048, 2112, hist, w, end, marks);
+    else if (packed)
+        pfg::halo_panel_conv<false><<<((rows + 124) / 125) * 32, 256, 0, st>>>(
+            (const _Float16*)x, (const _Float16*)weights, h, rows, 8192, 2048, 8192, 0, 2048, 2112, hist, w, end, marks);
+    else
+        pfg::halo_conv_proj<<<((rows + 124) / 125) * 32, 256, 0, st>>>((const _Float16*)x, (const _Float16*)weights, h, rows,
+                                                                       8192, 2048, 8192, 0, 2048, 2112, hist, w, end);
+    if (hipGetLastError() != hipSuccess) return false;
+    pfg::halo_history<<<64, 128, 0, st>>>(hist, end);
+    return hipGetLastError() == hipSuccess;
+}
+#endif
 
 bool strata_pf_hcdown_bf16(const uint16_t* X, int64_t ldx, const uint16_t* Wd, const uint16_t* Wi, int64_t nd,
                            int64_t ni, float* lo, float* inj, int64_t T, int64_t K, void* stream) {
@@ -720,7 +1236,11 @@ bool strata_pf_gemm_f16_ld(const uint16_t* X, int64_t ldx, const uint16_t* W, in
     const int64_t mt = (T + pfg::BM - 1) / pfg::BM;
     // STRATA_PF_BK64=0: the BK 32 kernel for the wide shapes too (the A/B; the same bits)
     static const bool bk64 = [] { const char* v = std::getenv("STRATA_PF_BK64"); return !v || v[0] != '0'; }();
-    if (N >= 1024 && bk64 && K % 64 == 0) {
+    bool wide_512 = false;
+#if defined(STRATA_HALO_Q4_BUILD)
+    wide_512 = N == 512 && K == 2048 && T >= 1024 && T <= 32768 && ::strata::core::halo_q4_wide();
+#endif
+    if ((N >= 1024 || wide_512) && bk64 && K % 64 == 0) {
         const unsigned grid = (unsigned) (mt * ((N + 255) / 256));
         pfg::kernel_bk64<<<grid, 256, 0, s>>>((const _Float16*) X, (const _Float16*) W, Y, (int) T, (int) N, (int) K,
                                               (int) ldy, acc, (int) ldx, (int) ldw);

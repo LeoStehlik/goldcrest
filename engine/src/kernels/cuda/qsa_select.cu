@@ -1,3 +1,4 @@
+#include "strata/core/halo_wide.hpp"
 #include <string>
 // src/kernels/cuda/qsa_select.cu - see include/strata/kernels/qsa_select.hpp.
 #include "strata/core/emulate.hpp"
@@ -1006,16 +1007,16 @@ __device__ __forceinline__ uint32_t pack_bf16x2(uint32_t a, uint32_t b) {   // l
 #endif
 }
 
-__global__ void __launch_bounds__(128) block_scores_wmma_kernel(const float* __restrict__ pooled,
-                                                                const float* __restrict__ q_idx,
-                                                                const int32_t* __restrict__ steps, int64_t nq,
-                                                                int64_t max_blocks, int64_t reach,
-                                                                float* __restrict__ out) {
+template <int Waves, int Iterations>
+__global__ void __launch_bounds__(Waves * 32)
+    block_scores_wmma_kernel(const float* __restrict__ pooled, const float* __restrict__ q_idx,
+                             const int32_t* __restrict__ steps, int64_t nq, int64_t max_blocks, int64_t reach,
+                             float* __restrict__ out) {
     __shared__ __align__(16) uint16_t sq[3][IDX_HEADS][WQT][WQS];   // hi / mid / lo, [head][query][dim]
     __shared__ int s_nbid[WQT];
     const int t = threadIdx.x, lane = t & 31, warp = t >> 5, l16 = lane & 15, g = lane >> 4;
     const int64_t q0 = (int64_t) blockIdx.y * WQT;
-    for (int i = t; i < WQT * IDX_HEADS * IDX_DIM / 4; i += 128) {
+    for (int i = t; i < WQT * IDX_HEADS * IDX_DIM / 4; i += Waves * 32) {
         const int row = i / (IDX_DIM / 4), c = i % (IDX_DIM / 4);
         const int qr = row / IDX_HEADS, h = row % IDX_HEADS;
         float4 v = make_float4(0.f, 0.f, 0.f, 0.f);
@@ -1035,8 +1036,8 @@ __global__ void __launch_bounds__(128) block_scores_wmma_kernel(const float* __r
     for (int i = 0; i < WQT; ++i) hi_nbid = max(hi_nbid, s_nbid[i]);
     const int64_t qi = q0 + l16;
     const int nb_q = s_nbid[l16];
-    for (int it = 0; it < WITER; ++it) {
-        const int64_t b0 = (((int64_t) blockIdx.x * WITER + it) * 4 + warp) * 16;
+    for (int it = 0; it < Iterations; ++it) {
+        const int64_t b0 = (((int64_t)blockIdx.x * Iterations + it) * Waves + warp) * 16;
         if (b0 >= reach || b0 >= hi_nbid) break;          // warp-uniform; later tiles start higher
         const int64_t row = b0 + l16;
         const bool rv = row < hi_nbid && row < max_blocks;
@@ -1098,7 +1099,6 @@ __global__ void __launch_bounds__(128) block_scores_wmma_kernel(const float* __r
         }
     }
 }
-
 
 // ---- R9700 (gfx1201, STRATA_R9700_Q4=1): FP16 WMMA block scorers (32,768 B LDS -> 2 CTAs/CU!) ----
 // 1-slice FP16 WMMA: WQT=32 (8 waves = 2 Q-tiles x 4 B-tiles), 1 WMMA vs 6 BF16 WMMAs (6x less compute!),
@@ -1647,6 +1647,123 @@ __device__ __forceinline__ int block_excl_scan(int v, int* s_warp, int& total) {
     __syncthreads();
     return r;
 }
+
+#if defined(STRATA_HALO_Q4_BUILD) && defined(__HIPCC__)
+template <int NT, int PER, int BANKS, int STOP>
+__global__ void __launch_bounds__(NT) halo_ordered_cells(const float* __restrict__ scores, const int32_t* __restrict__ steps,
+                                                         int64_t max_blocks, int64_t cap, int32_t* __restrict__ ids) {
+    const int qi = blockIdx.x;
+    const auto* meta = steps + qi * kStepCount;
+    const int len = meta[kStepNKv], width = meta[kStepWidth], last = meta[kStepNBid], nb = last + (len > last * 4);
+    int* out = ids + qi * cap;
+    const int t = threadIdx.x, warp = t / 32, lane = t % 32;
+    if (len <= width) {
+        for (int i = t; i < len; i += NT)
+            out[i] = i;
+        return;
+    }
+    const auto* row = scores + qi * max_blocks;
+    __shared__ int hist[BANKS][256];
+    __shared__ int sums[32], digit, skip, pop;
+    uint32_t key[PER];
+    const int start = t * PER;
+#pragma unroll
+    for (int j = 0; j < PER; j++)
+        key[j] = start + j < nb ? order_key(row[start + j]) : 0;
+    int higher = 0;
+    uint32_t prefix = 0, mask = 0;
+#pragma unroll 1
+    for (int bits = 24; bits >= 0; bits -= 8) {
+        for (int i = t; i < BANKS * 256; i += NT)
+            hist[i >> 8][i & 255] = 0;
+        __syncthreads();
+#pragma unroll
+        for (int j = 0; j < PER; j++)
+            if (start + j < nb && (key[j] & mask) == prefix)
+                atomicAdd(&hist[warp % BANKS][255 - ((key[j] >> bits) & 255)], start + j < last ? 4 : len - last * 4);
+        __syncthreads();
+        int n = 0, x = 0;
+        if (t < 256) {
+#pragma unroll
+            for (int i = 0; i < BANKS; i++)
+                n += hist[i][t];
+            x = n;
+#pragma unroll
+            for (int o = 1; o < 32; o <<= 1) {
+                int y = __shfl_up(x, o);
+                if (lane >= o) x += y;
+            }
+            if (lane == 31) sums[warp] = x;
+        }
+        __syncthreads();
+        if (t < 256) {
+#pragma unroll
+            for (int i = 0; i < 7; i++)
+                if (i < warp) x += sums[i];
+            if (higher + x >= width && higher + x - n < width) {
+                skip = higher + x - n;
+                digit = 255 - t;
+                pop = n;
+            }
+        }
+        __syncthreads();
+        higher = skip;
+        prefix |= uint32_t(digit) << bits;
+        mask |= uint32_t(255) << bits;
+        bool done = STOP && (pop <= 4 || pop + higher == width);
+        __syncthreads();
+        if (done) break;
+    }
+    int counts = 0;
+#pragma unroll
+    for (int j = 0; j < PER; j++) {
+        key[j] &= mask;
+        if (start + j < nb) counts += key[j] > prefix ? 1 : (key[j] == prefix ? 65536 : 0);
+    }
+    int v = counts;
+#pragma unroll
+    for (int o = 1; o < 32; o <<= 1) {
+        int y = __shfl_up(v, o);
+        if (lane >= o) v += y;
+    }
+    if (lane == 31) sums[warp] = v;
+    __syncthreads();
+    if (NT > 256) {
+        if (warp == 0) {
+            int x = lane < NT / 32 ? sums[lane] : 0;
+#pragma unroll
+            for (int o = 1; o < NT / 32; o *= 2) {
+                int y = __shfl_up(x, o);
+                if (lane >= o) x += y;
+            }
+            sums[lane] = x;
+        }
+        __syncthreads();
+        if (warp) v += sums[warp - 1];
+    } else {
+#pragma unroll
+        for (int i = 0; i < NT / 32 - 1; i++)
+            if (i < warp) v += sums[i];
+    }
+    v -= counts;
+    const int budget = width - higher;
+    int eq = (v >> 16) * 4, at = 4 * (v & 65535) + min(budget, eq);
+#pragma unroll
+    for (int j = 0; j < PER; j++) {
+        const int b = start + j;
+        if (b < nb && key[j] >= prefix) {
+            int n = min(4, len - b * 4);
+            if (key[j] == prefix) {
+                n = min(budget - eq, n);
+                eq += 4;
+            }
+#pragma unroll
+            for (int c = 0; c < 4; c++)
+                if (c < n) out[at++] = b * 4 + c;
+        }
+    }
+}
+#endif
 
 template <int PER>
 __global__ void __launch_bounds__(TK_T) block_topk_reg_kernel(const float* __restrict__ scores,
@@ -4327,9 +4444,21 @@ bool qsa_block_scores_tc(const float* pooled, const float* dead, const float* q_
             const dim3 grid((unsigned) ((nq + WQT - 1) / WQT), (unsigned) ((reach + per - 1) / per));
             block_scores_wmma_f16_2s_r9700_kernel<<<grid, 128, 0, (cudaStream_t) stream>>>(pooled, q_idx, steps, nq, max_blocks, reach, scores);
         } else {
-            const int64_t per = (int64_t) 4 * WITER * 16;
-            const dim3 grid((unsigned) ((reach + per - 1) / per), (unsigned) ((nq + WQT - 1) / WQT));
-            block_scores_wmma_kernel<<<grid, 128, 0, (cudaStream_t) stream>>>(pooled, q_idx, steps, nq, max_blocks, reach, scores);
+            auto launch = [&]<int waves, int iter>() {
+                constexpr int64_t per = waves * iter * 16;
+                const dim3 grid((unsigned)((reach + per - 1) / per), (unsigned)((nq + WQT - 1) / WQT));
+                block_scores_wmma_kernel<waves, iter>
+                    <<<grid, waves * 32, 0, (cudaStream_t)stream>>>(pooled, q_idx, steps, nq, max_blocks, reach, scores);
+            };
+#if defined(STRATA_HALO_Q4_BUILD)
+            if (nq >= 256 && reach >= 2048 && ::strata::core::halo_q4_wide()) {
+                if (reach <= 8192)
+                    launch.template operator()<16, 4>();
+                else
+                    launch.template operator()<16, 8>();
+            } else
+#endif
+                launch.template operator()<4, WITER>();
         }
         block_scores_tail_kernel<<<(unsigned) nq, 32, 0, (cudaStream_t) stream>>>(dead, q_idx, steps, max_blocks, scores);
         const cudaError_t e = cudaGetLastError();
@@ -5124,6 +5253,30 @@ void qsa_block_topk(const ::strata::operations::SelectorOp& dispatch_policy, con
     const int64_t reach = counted && active_blocks < max_blocks ? active_blocks : max_blocks;
     const int64_t fit = (int64_t) TK_T * (counted ? TK_PER_MAX : TK_PER);
 #if defined(__HIPCC__)
+#if defined(STRATA_HALO_Q4_BUILD)
+    if (!old && counted && nq >= 128 && s.idx_block == 4 && cap >= qsa_selection_width(kTopkMaxCells, s) && reach <= 8192 &&
+        (dispatch_policy.min_blocks < 0 || dispatch_policy.min_blocks == 4096) && qsa_halo_mode() &&
+        ::strata::core::halo_q4_wide()) {
+        auto pick = [&]<int N>() {
+            halo_ordered_cells<1024, N, 4, 1>
+                <<<(unsigned)nq, 1024, 0, (cudaStream_t)stream>>>(scores, steps, max_blocks, cap, ids);
+        };
+        if (reach <= 1024)
+            pick.template operator()<1>();
+        else if (reach <= 2048)
+            pick.template operator()<2>();
+        else if (reach <= 4096)
+            pick.template operator()<4>();
+        else
+            pick.template operator()<8>();
+        const cudaError_t e = cudaGetLastError();
+        if (e != cudaSuccess) {
+            std::fprintf(stderr, "qsa halo ordered: %s\n", cudaGetErrorString(e));
+            std::exit(1);
+        }
+        return;
+    }
+#endif
     // gfx1201: below ~28K cells (7,168 blocks) the 1,024-thread kernel's fixed cost loses to the ref.  STRATA_TOPK_REG_MIN_BLOCKS
     // moves the line (0: the register kernel always); gfx1151's table sets 4096, the crossover with the cooperative scan.
     // STRATA_HALO_Q4 (exact and fast): use 4096 on the Strix Halo when STRATA_TOPK_REG_MIN_BLOCKS is unset (identical IDs).

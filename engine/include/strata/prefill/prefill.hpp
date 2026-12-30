@@ -25,6 +25,7 @@
 #include <memory>
 #include <string>
 
+#include "strata/prefill/halo_marks.hpp"
 namespace strata::core { class PeerExperts; }
 namespace strata::kernels::cpu { class ExpertPool; }
 #ifdef STRATA_WITH_LOOP
@@ -271,6 +272,10 @@ public:
     /// T x hc*n_embd, valid until the next chunk) and the chunk's first position; the MTP draft layer builds its
     /// K/V from them.  The prefill stream is synchronized before the call.
     std::function<bool(const float* R_rows, int64_t T, int64_t pos0, std::string& err)> on_chunk;
+#if defined(STRATA_HALO_Q4_BUILD)
+    HaloMarks halo_marks{};
+    std::function<void(int64_t, int64_t, HaloMarks&)> mark_plan;
+#endif
     /// DFlash2 prompt taps (CUDA / HIP, single stage): before `run`, ask for the completed output of each layer in `layers` (zero-based; the
     /// mean of the hc streams) for the prompt rows at positions >= `first_pos`, at most `cap_rows` rows per chunk (a staging buffer of
     /// cap_rows x layers x n_embd floats is allocated at the first chunk).  After each chunk that has such rows, on_taps(taps

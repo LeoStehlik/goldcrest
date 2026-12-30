@@ -1,3 +1,4 @@
+#include "strata/core/halo_wide.hpp"
 #include "../../backends/cuda/native_bf16.cuh"
 #include "strata/core/dispatch_stats.hpp"
 // src/kernels/cuda/qsa_prompt_attn.cu - see include/strata/kernels/qsa_prompt_attn.hpp.
@@ -5820,9 +5821,383 @@ void pa_launch(dim3 grid, cudaStream_t st, const float* q, const QsaAttnPools& p
 #undef STRATA_PA_L
 }
 
+#if defined(STRATA_HALO_Q4_BUILD) && (!defined(__HIP_DEVICE_COMPILE__) || defined(__gfx1151__))
+namespace halo_stage {
+__global__ void pack_kv(QsaAttnPools p, int cells, int n, int8_t* v, int8_t* k, uint16_t* vs, uint16_t* ks, int pitch) {
+    const int tid = blockIdx.x * blockDim.x + threadIdx.x;
+    const int row = tid >> 4;
+    if (row >= n) return;
+    const int cell = row % pitch, pg = cell >> 2, rp = ((row >= pitch) ? 4 : 0) + (cell & 3), g = tid & 15;
+    const int phy = cell < cells ? __ldg(p.page_table + pg) : -1;
+
+    const bool present = phy >= 0 && 4 * pg + (rp & 3) < cells;
+    const size_t from = 8 * (size_t)max(0, phy) + rp;
+    if (g < 4) {
+        ks[8 * row + 2 * g + 1] = present ? __ldg(p.v_scale + 4 * from + g) : 0xffffu;
+        ks[8 * row + 2 * g] = present ? __ldg(p.k_scale + 4 * from + g) : 0;
+    }
+    const int pos = ((g >> 2) * n + row) * 128 + (g & 3) * 16;
+    uint4 a = present ? __ldg((const uint4*)(p.k_q + from * 256) + g) : make_uint4(0, 0, 0, 0);
+    uint4 b = make_uint4(a.x ^ 0x80808080u, a.y ^ 0x80808080u, a.z ^ 0x80808080u, a.w ^ 0x80808080u);
+    __builtin_memcpy(k + pos, &b, 16);
+    uint32_t cols[4] = {};
+    if (present) {
+        const auto* base = (const uint32_t*)(p.v_q + from * 256 + (g & 12) * 16) + (g & 3);
+#pragma unroll
+        for (int j = 0; j < 4; ++j)
+            cols[j] = __ldg(base + j * 4);
+    }
+    uint8_t bytes[16], dst[16];
+    __builtin_memcpy(bytes, cols, 16);
+#pragma unroll
+    for (int j = 0; j < 16; ++j)
+        dst[j] = bytes[(j % 4) * 4 + j / 4];
+    __builtin_memcpy(k + pos + 64, dst, 16);
+}
+__device__ __forceinline__ void q8_barrier() {
+    __builtin_amdgcn_fence(__ATOMIC_RELEASE, "workgroup", "local");
+    asm volatile("s_waitcnt lgkmcnt(0)" ::: "memory");
+    __builtin_amdgcn_s_barrier();
+    __builtin_amdgcn_fence(__ATOMIC_ACQUIRE, "workgroup", "local");
+}
+template <bool SPLIT, bool GATE, bool RPF, int TR, bool OUT_BF16 = false>
+__device__ __forceinline__ void
+halo_attention_body(const float* __restrict__ q, QsaAttnPools p, const int32_t* __restrict__ ids,
+                    const int32_t* __restrict__ steps, int n_kv_heads, int page_size, float scale_log2,
+                    float* __restrict__ attn, int cap, const float* __restrict__ qf, uint16_t* __restrict__ o16, int64_t ld16) {
+#if STRATA_PA_WMMA
+    struct alignas(16) Narrow {
+        alignas(16) float part[4][8][36];
+        float vs[4][WCH];
+        uint8_t v[4][32][64];
+        float qmax[4], alpha[8], lsum[8], mrow[8];
+    };
+    __shared__ Narrow S;
+    const int qi = blockIdx.x, kvh = blockIdx.y;
+    const int n_head = n_kv_heads * G;
+    q += (size_t)qi * n_head * HD + (size_t)kvh * G * HD;
+    if constexpr (!GATE) attn += (size_t)qi * n_head * HD + (size_t)kvh * G * HD;
+    ids += (size_t)qi * cap;
+    const int n = __ldg(steps + (size_t)qi * kStepCount + kStepWidth);
+    const int t = threadIdx.x, lane = t & 31, warp = t >> 5;
+    const int col = lane & 15, half = lane >> 4; // fragment column / k half
+    const int dim0 = warp * 64;
+
+    float qm = 0.0f;
+    for (int i = t; i < G * HD; i += THREADS)
+        qm = fmaxf(qm, fabsf(q[i]));
+#pragma unroll
+    for (int o = 16; o > 0; o >>= 1)
+        qm = fmaxf(qm, __shfl_xor_sync(0xffffffffu, qm, o));
+    if (lane == 0) S.qmax[warp] = qm;
+    if (t < 8) {
+        S.mrow[t] = -INFINITY;
+        S.lsum[t] = 0.0f;
+    }
+    q8_barrier();
+    qm = fmaxf(fmaxf(S.qmax[0], S.qmax[1]), fmaxf(S.qmax[2], S.qmax[3]));
+    int qe = 0;
+    if (qm > 0.0f) frexpf(qm, &qe);
+    const float qup = ldexpf(1.0f, 14 - qe), qdown = ldexpf(scale_log2, qe - 14);
+    // This kernel is selected only at G=8, HD=256. Two adjacent columns
+    // use the same head and cover distinct sets of keys in the K tile.
+    wh8 qh[4], ql[4];
+#pragma unroll
+    for (int kk = 0; kk < 4; ++kk) {
+        float x[PA_KL];
+        {
+            const float4* src = reinterpret_cast<const float4*>(q + (size_t)(col >> 1) * HD + dim0 + kk * 16 + PA_KOFF(half));
+#pragma unroll
+            for (int j = 0; j < PA_KL / 4; ++j) {
+                const float4 a = src[j];
+                x[4 * j] = a.x;
+                x[4 * j + 1] = a.y;
+                x[4 * j + 2] = a.z;
+                x[4 * j + 3] = a.w;
+            }
+        }
+#pragma unroll
+        for (int i = 0; i < PA_KL; ++i) {
+            const float v = x[i] * qup;
+            const _Float16 hi = (_Float16)v;
+            qh[kk][i] = hi;
+            ql[kk][i] = (_Float16)(v - (float)hi);
+        }
+    }
+
+    wf8 acc[2];
+#pragma unroll
+    for (int j = 0; j < 2; ++j)
+        acc[j] = wf8{0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f};
+
+    const int n_chunks = (n + WCH - 1) / WCH;
+
+    const int ncell = gridDim.x;
+    auto row_of = [&](int ci) {
+        const int c = ci * WCH + lane;
+        if (c >= n) return -1;
+        const int cell = __ldg(ids + c);
+        return cell + kvh * page_size;
+    };
+    // a chunk's global reads: this wave's V slice (64 bytes of each row) and V scale, and the K fragments (8 or 16
+    // consecutive codes per lane) and K scales of its two 16-cell tiles
+    struct Chunk {
+        int row;
+        uint4 v[4];
+        float vsc, ksc[1];
+        uint32_t kx[1][4][PA_KL / 4];
+    };
+    auto fetch_v = [&](int row, Chunk& d) {
+        d.row = row;
+        d.v[0] = d.v[1] = d.v[2] = d.v[3] = make_uint4(0, 0, 0, 0);
+        d.vsc = 0.f;
+        d.ksc[0] = 0.f;
+        if (row >= 0) {
+            const uint4* src = reinterpret_cast<const uint4*>(p.k_q + (warp * page_size * 2 + row) * 128 + 64);
+            d.v[0] = __ldg(src);
+            d.v[1] = __ldg(src + 1);
+            d.v[2] = __ldg(src + 2);
+            d.v[3] = __ldg(src + 3);
+            unsigned sv = __ldg((const unsigned*)p.k_scale + row * 4 + warp);
+            d.row = (sv >> 16) == 65535 ? -1 : row;
+            d.vsc = d.row < 0 ? 0.f : __half2float(__ushort_as_half(sv >> 16));
+            d.ksc[0] = __half2float(__ushort_as_half(sv & 65535));
+        }
+    };
+    auto fetch_k = [&](int row, Chunk& d) {
+#pragma unroll
+        for (int nt = 0; nt < 1; ++nt) {
+            const int rr = row;
+#pragma unroll
+            for (int j = 0; j < 4; j++) {
+                uint4 a = __ldg(reinterpret_cast<const uint4*>(p.k_q + (warp * page_size * 2 + max(0, rr)) * 128) + j);
+                __builtin_memcpy(d.kx[nt][j], &a, 16);
+            }
+        }
+    };
+    auto fetch = [&](int row, Chunk& d) {
+        fetch_v(row, d);
+        fetch_k(row, d);
+    };
+    float old = -INFINITY, my_sum = 0.f;
+    auto chunk = [&](const Chunk& cd) {
+        float msc;
+        // stage this wave's V slice and scale
+        {
+
+            auto* vt = reinterpret_cast<unsigned*>(&S.v[warp][lane][0]);
+            auto* data = reinterpret_cast<uint4*>(vt);
+#pragma unroll
+            for (int i = 0; i < 4; i++)
+                data[i ^ ((lane >> 0) & 3)] = cd.v[i];
+            msc = cd.vsc;
+#pragma unroll
+            for (int j = 16; j; j >>= 1)
+                msc = fmaxf(msc, __shfl_xor(msc, j));
+            S.vs[warp][lane] = cd.vsc * (msc > 0.f ? 16384.f / msc : 0.f);
+        }
+        // Finish reading the previous probabilities before reusing the shared tile.
+        if constexpr (TR == 4) q8_barrier();
+        // q.k over this wave's 64 dims for two 16-cell tiles, times the cell's K scale for this group
+#pragma unroll
+        for (int nt = 0; nt < 1; ++nt) {
+            wf8 s = wf8{0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f};
+#pragma unroll
+            for (int kk = 0; kk < 4; ++kk) {
+                wh8 b;
+#pragma unroll
+                for (int d4 = 0; d4 < 4; d4++) {
+                    unsigned u = cd.kx[nt][kk][d4];
+                    typedef _Float16 wh2 __attribute__((ext_vector_type(2)));
+                    wh2 a = __builtin_bit_cast(wh2, __builtin_amdgcn_perm(0x64646464u, u, 0x07010700u)) +
+                            wh2{(_Float16)-1152, (_Float16)-1152};
+                    wh2 v = __builtin_bit_cast(wh2, __builtin_amdgcn_perm(0x64646464u, u, 0x07030702u)) +
+                            wh2{(_Float16)-1152, (_Float16)-1152};
+                    b[4 * d4] = a[0];
+                    b[4 * d4 + 1] = a[1];
+                    b[4 * d4 + 2] = v[0];
+                    b[4 * d4 + 3] = v[1];
+                }
+
+                s = wmma_f16(qh[kk], b, s);
+                if constexpr (SPLIT) s = wmma_f16(ql[kk], b, s);
+            }
+            // Unpack the two key groups into the eight real rows of this tile.
+#pragma unroll
+            for (int i = 0; i < 8; ++i)
+                S.part[warp][i][lane / 2 + (lane % 2) * 16] = cd.row >= 0 ? s[i] * cd.ksc[nt] : -INFINITY;
+        }
+        if constexpr (TR == 5)
+            pa_lds_barrier();
+        else
+            q8_barrier();
+        // Online softmax in a fixed order. Thread t handles two keys for head t / 16.
+        {
+            const int r = t / 16, sub = t & 15;
+            float x[2], mx = -INFINITY;
+#pragma unroll
+            for (int j = 0; j < 2; ++j) {
+                const int c = sub + 16 * j;
+                x[j] =
+                    // past the selection, or a masked cell (non-resident page, as in the decode kernel): no weight
+                    (((S.part[0][r][c] + S.part[1][r][c]) + S.part[2][r][c]) + S.part[3][r][c]) * qdown;
+                mx = fmaxf(mx, x[j]);
+            }
+#pragma unroll
+            for (int o = 1; o < 16; o <<= 1)
+                mx = fmaxf(mx, __shfl_xor_sync(0xffffffffu, mx, o));
+            const float m_old = old;
+            const float m_new = fmaxf(m_old, mx);
+            float sum = 0.0f;
+#pragma unroll
+            for (int j = 0; j < 2; ++j) {
+                const float e = x[j] == -INFINITY ? 0.0f : exp2f(x[j] - m_new);
+                x[j] = e;
+            }
+
+#pragma unroll
+            for (int g = 0; g < 4; g++) {
+                using F2 = _Float16 __attribute__((ext_vector_type(2)));
+                F2 pr;
+                pr[0] = (_Float16)(x[0] * S.vs[g][2 * sub]);
+                pr[1] = (_Float16)(x[1] * S.vs[g][2 * sub + 1]);
+                S.part[g][r][sub] = __builtin_bit_cast(float, pr);
+            }
+            float u = __shfl_xor(x[0], 1), v = __shfl_xor(x[1], 1);
+            sum = ((x[0] + x[1]) + u) + v;
+#pragma unroll
+            for (int o = 2; o < 16; o <<= 1)
+                sum += __shfl_xor_sync(0xffffffffu, sum, o);
+            old = m_new;
+            if (sub == 0) {
+                const float a = m_old == -INFINITY ? 0.0f : exp2f(m_old - m_new);
+                S.alpha[r] = a;
+                my_sum = fmaf(my_sum, a, sum);
+            }
+        }
+        if constexpr (TR == 5)
+            pa_lds_barrier();
+        else
+            q8_barrier();
+        // p.v over this wave's 64 dims: 4 tiles of 16 dims, 2 k-steps of 16 cells
+        {
+            const float vdown = msc * (1.f / 16384.f);
+            wf8 tmp[2];
+#pragma unroll
+            for (int j = 0; j < 2; ++j)
+                tmp[j] = wf8{0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f};
+#pragma unroll
+            for (int ks = 0; ks < 2; ++ks) {
+                const int cb = ks * 16 + PA_KOFF(half); // this lane's PA_KL cells
+                wh8 ah, al;
+                __builtin_memcpy(&ah, &S.part[warp][col >> 1][cb / 2], 32);
+                wh8 vals[2];
+#pragma unroll
+                for (int i = 0; i < 16; i += 2) {
+                    const uint32_t x0 =
+                        reinterpret_cast<const uint32_t*>(&S.v[warp][cb + i][0])[col ^ ((((cb + i) >> 0) & 3) * 4)];
+                    const uint32_t x1 =
+                        reinterpret_cast<const uint32_t*>(&S.v[warp][cb + i + 1][0])[col ^ ((((cb + i + 1) >> 0) & 3) * 4)];
+#pragma unroll
+                    for (int j = 0; j < 2; j++) {
+                        typedef _Float16 wh2 __attribute__((ext_vector_type(2)));
+                        const uint32_t t = __builtin_amdgcn_perm(x1, x0, 0x00040000u + (2 * j + half) * 0x00010001u);
+                        const uint32_t bits = (t & 0x00ff00ffu) ^ 0x64806480u;
+                        wh2 v = __builtin_bit_cast(wh2, bits) + wh2{(_Float16)-1152, (_Float16)-1152};
+                        vals[j][i] = v[0];
+                        vals[j][i + 1] = v[1];
+                    }
+                }
+#pragma unroll
+                for (int j = 0; j < 2; j++) {
+                    const wh8 b = vals[j];
+                    tmp[j] = wmma_f16(ah, b, tmp[j]);
+                    if constexpr (SPLIT) tmp[j] = wmma_f16(al, b, tmp[j]);
+                }
+            }
+            float a[8];
+#pragma unroll
+            for (int i = 0; i < 8; ++i)
+                a[i] = S.alpha[i];
+#pragma unroll
+            for (int j = 0; j < 2; ++j)
+#pragma unroll
+                for (int i = 0; i < 8; ++i)
+                    acc[j][i] = fmaf(acc[j][i], a[i], tmp[j][i] * vdown);
+        }
+        // Each wave owns its V slice. The next tile's barrier protects shared data.
+    };
+    // Load the following chunk before starting the current matrix products.
+    if constexpr (RPF) {
+        int nrow = n_chunks > 0 ? row_of(0) : -1;
+
+#pragma unroll 2
+        for (int ci = 0; ci < n_chunks; ++ci) {
+            Chunk d;
+            fetch(nrow, d);
+            if (ci + 1 < n_chunks) nrow = row_of(ci + 1);
+            chunk(d);
+        }
+    } else {
+
+#pragma unroll 2
+        for (int ci = 0; ci < n_chunks; ++ci) {
+            Chunk d;
+            fetch(row_of(ci), d);
+            chunk(d);
+        }
+    }
+    if (t % 16 == 0) S.lsum[t / 16] = my_sum;
+    q8_barrier();
+    float inv[8];
+#pragma unroll
+    for (int i = 0; i < 8; ++i) {
+        const float l = S.lsum[i];
+        inv[i] = l > 0.0f ? 1.0f / l : 0.0f;
+    }
+#pragma unroll
+    for (int j = 0; j < 2; ++j)
+#pragma unroll
+        for (int i = 0; i < 8; ++i) {
+            const int row = i;
+            if (row < G) {
+                if constexpr (GATE) {
+                    const int h = kvh * G + row, d = dim0 + j * 32 + lane;
+                    const float a = acc[j][i] * inv[i];
+                    const float qg = qf[(size_t)qi * n_head * 2 * HD + (size_t)h * 2 * HD + HD + d];
+                    const float gv = a * (1.0f / (1.0f + expf(-qg)));
+                    if constexpr (OUT_BF16) {
+                        const uint32_t bits = __float_as_uint(gv);
+                        o16[(size_t)qi * ld16 + (size_t)h * HD + d] = (uint16_t)((bits + 0x7fffu + ((bits >> 16) & 1u)) >> 16);
+                    } else {
+                        o16[(size_t)qi * ld16 + (size_t)h * HD + d] = __half_as_ushort(__float2half_rn(gv));
+                    }
+                } else {
+                    attn[(size_t)row * HD + dim0 + j * 32 + lane] = acc[j][i] * inv[i];
+                }
+            }
+        }
+#else
+    __builtin_trap();
+#endif
+}
+
+template <bool SPLIT, bool GATE = false, bool RPF = false, int TR = 0, bool OUT_BF16 = false>
+__global__ void __launch_bounds__(THREADS)
+    halo_attention_kernel(const float* __restrict__ q, QsaAttnPools p, const int32_t* __restrict__ ids,
+                          const int32_t* __restrict__ steps, int n_kv_heads, int page_size, float scale_log2,
+                          float* __restrict__ attn, int cap, const float* __restrict__ qf = nullptr,
+                          uint16_t* __restrict__ o16 = nullptr, int64_t ld16 = 0) {
+    halo_attention_body<SPLIT, GATE, RPF, TR, OUT_BF16>(q, p, ids, steps, n_kv_heads, page_size, scale_log2, attn, cap, qf, o16,
+                                                        ld16);
+}
+
+} // namespace halo_stage
+#endif
 bool launch_wmma(const float* q, const QsaAttnPools& pools, const int32_t* ids, const int32_t* steps, int64_t cap,
                  const QsaShapes& s, float* attn, int64_t n_q, cudaStream_t st, const float* gate_qf = nullptr,
-                 uint16_t* gate_o16 = nullptr, int64_t gate_ld = 0, bool* out_bf16 = nullptr) {
+                 uint16_t* gate_o16 = nullptr, int64_t gate_ld = 0, bool* out_bf16 = nullptr, float* spare = nullptr,
+                 int64_t cells = 0) {
     {   // STRATA_QSA_STAT=1 (diagnostic): how much consecutive queries' selections overlap (the row-union attention's sharing factor)
         static const bool stat_on = std::getenv("STRATA_QSA_STAT") != nullptr;
         static int stat_calls = 0;
@@ -5946,6 +6321,30 @@ bool launch_wmma(const float* q, const QsaAttnPools& pools, const int32_t* ids, 
         if (gate_qf != nullptr) {   // STRATA_QSA_FUSE_GATE: the gated FP16 image straight from the epilogue (the same SPLIT choice)
             const float* qfq = gate_qf + (size_t) q0 * s.n_head * 2 * HD;
             uint16_t* o16q = gate_o16 + (size_t) q0 * gate_ld;
+
+#if defined(STRATA_HALO_Q4_BUILD) && (!defined(__HIP_DEVICE_COMPILE__) || defined(__gfx1151__))
+            static const bool stage_on = ::strata::core::halo_q4_wide();
+            if (stage_on && spare && cells > 0 && cells <= 131072 && nb == n_q && n_q >= 2048 && fast && n_q >= min_t &&
+                s.page_size == 4 && s.n_head_kv == 2 && HD == 256 && G == 8 && !do_bf16) {
+                const int pitch = (cells + 63) / 64 * 64, n = 2 * pitch;
+                if ((int64_t)n * 528 <= n_q * 4096 * 4) {
+                    auto* k = (int8_t*)spare;
+                    auto* v = (int8_t*)(k + n * 256);
+                    auto* ks = (uint16_t*)(v + n * 256);
+                    auto* vs = ks + n * 4;
+
+                    auto packed = pools;
+                    packed.k_q = (const int8_t*)k;
+                    packed.v_q = v;
+                    packed.k_scale = ks;
+                    packed.v_scale = vs;
+                    halo_stage::pack_kv<<<(n + 15) / 16, 256, 0, st>>>(pools, (int)cells, n, v, k, vs, ks, pitch);
+                    halo_stage::halo_attention_kernel<false, true, true, 2><<<grid, THREADS, 0, st>>>(
+                        qq, packed, idq, stq, 2, pitch, scale_log2, nullptr, (int)cap, qfq, o16q, gate_ld);
+                    continue;
+                }
+            }
+#endif
             if (r9700_tr5_bf16)
                 prompt_attn_wmma_kernel<false, true, true, 5, true><<<grid, THREADS, 0, st>>>(qq, pools, idq, stq, (int) s.n_head_kv, (int) s.page_size, scale_log2, nullptr, (int) cap, qfq, o16q, gate_ld);
             else if (fast && n_q >= min_t)
@@ -6521,13 +6920,14 @@ bool qsa_hip_wmma_active() { return qsa_prompt_attn_matrix_cores_requested(); }
 
 bool qsa_prompt_attn_batch_gated(const float* q, const QsaAttnPools& pools, const int32_t* ids, const int32_t* steps,
                                  int64_t cap, const QsaShapes& s, const float* qf, uint16_t* o16, int64_t ld16, int64_t n_q,
-                                 void* stream, bool* out_bf16) {
+                                 void* stream, bool* out_bf16, float* spare, int64_t cells) {
 #if defined(__HIPCC__) && !defined(STRATA_HIP_GFX906)
     if (n_q <= 0 || qf == nullptr || o16 == nullptr || ld16 < s.n_head * HD) return false;
     if (!qsa_pools_fp8(pools) && pools.k_q != nullptr && pools.v_q != nullptr && pools.k_scale != nullptr && pools.v_scale != nullptr &&
         pools.k_q4 == nullptr && pools.v_q4 == nullptr && s.head_dim == HD && s.n_head == (int64_t) G * s.n_head_kv &&
         cap > 0 && ids && steps && pools.page_table && hip_wmma_usable(n_q, cap))
-        return launch_wmma(q, pools, ids, steps, cap, s, nullptr, n_q, (cudaStream_t) stream, qf, o16, ld16, out_bf16);
+        return launch_wmma(q, pools, ids, steps, cap, s, nullptr, n_q, (cudaStream_t)stream, qf, o16, ld16, out_bf16, spare,
+                           cells);
 #elif !defined(__HIPCC__)
     if constexpr (G == 8) {
         if (n_q <= 0 || qf == nullptr || o16 == nullptr || ld16 < s.n_head * HD) return false;

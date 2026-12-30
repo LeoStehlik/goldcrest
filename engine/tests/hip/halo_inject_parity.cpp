@@ -45,17 +45,18 @@ int run(hipStream_t stream) {
     if (!g.init(stream, 0, error)) { std::fprintf(stderr, "%s\n", error.c_str()); return 2; }
     uint16_t *x, *w;
     float *y, *alt, *lib;
-    CHECK(hipMalloc(&x, 4096 * (k + 64) * sizeof(*x)));
+    constexpr int max_rows = 32768;
+    CHECK(hipMalloc(&x, max_rows * (k + 64) * sizeof(*x)));
     CHECK(hipMalloc(&w, n * k * sizeof(*w)));
-    CHECK(hipMalloc(&y, (4096 + 1) * n * sizeof(*y)));
-    CHECK(hipMalloc(&alt, 4096 * n * sizeof(*alt)));
-    CHECK(hipMalloc(&lib, 4096 * n * sizeof(*lib)));
+    CHECK(hipMalloc(&y, (max_rows + 1) * n * sizeof(*y)));
+    CHECK(hipMalloc(&alt, max_rows * n * sizeof(*alt)));
+    CHECK(hipMalloc(&lib, max_rows * n * sizeof(*lib)));
     auto skips = [&](int t, int ld, const uint16_t* input, float* other) {
         return g.halo_inject(input, ld, w, y, other, t, error) == Gemm::Inject::skip;
     };
-    if (!skips(0, k, x, alt) || !skips(4097, k, x, alt) || !skips(32, k + 8, x, alt) ||
-        !skips(32, k, x + 1, alt) || !skips(32, k, x, y) || !skips(32, k, x, nullptr) ||
-        g.halo_inject(x, k, w + 1, y, alt, 32, error) != Gemm::Inject::skip) return 1;
+    if (!skips(0, k, x, alt) || !skips(max_rows + 1, k, x, alt) || !skips(32, k + 8, x, alt) || !skips(32, k, x + 1, alt) ||
+        !skips(32, k, x, y) || !skips(32, k, x, nullptr) || g.halo_inject(x, k, w + 1, y, alt, 32, error) != Gemm::Inject::skip)
+        return 1;
     g.set_f16_io(true);
     if (!skips(32, k, x, alt)) return 1;
     g.set_f16_io(false);
@@ -68,11 +69,17 @@ int run(hipStream_t stream) {
     if (!declined) return 1;
     int trials = 0, values = 0, sampled = 0;
     for (int ld : {k, k+64}) {
-        std::vector<uint16_t> hx(4096 * ld), hw(n * k);
-        for (int t : {1, 7, 16, 31, 32, 33, 63, 64, 65, 127, 128, 130, 255, 512, 1024, 2048, 4089, 4095, 4096}) {
+        std::vector<uint16_t> hx(size_t(max_rows) * ld), hw(n * k);
+        for (int t : {1,   7,    16,   31,   32,   33,   63,   64,   65,   127,   128,   130,     255,
+                      512, 1024, 2048, 4089, 4095, 4096, 4097, 8185, 8192, 16384, 32761, max_rows}) {
             for (int pattern : {0, 1, 2}) {
                 const int scale = pattern == 1 ? 40 : 5;
-                std::generate_n(hx.begin(), t * ld, [&] { return draw(scale); });
+                // Vary the whole tile, then repeat it to cover the larger dispatch grids.
+                // Eagerly generating billions of random coefficients obscures the GPU check.
+                const size_t initial = size_t(std::min(t, 4096)) * ld;
+                std::generate_n(hx.begin(), initial, [&] { return draw(scale); });
+                for (size_t j = initial; j < size_t(t) * ld; j += initial)
+                    std::copy_n(hx.begin(), std::min(initial, size_t(t) * ld - j), hx.begin() + j);
                 std::generate(hw.begin(), hw.end(), [&] { return draw(scale); });
                 if (pattern == 2) {
                     // Large cancelling pairs interleaved with small terms. Make

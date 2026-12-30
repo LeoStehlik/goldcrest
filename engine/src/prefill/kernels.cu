@@ -1,4 +1,10 @@
+#include "strata/core/halo_wide.hpp"
+#include "strata/prefill/halo_marks.hpp"
 #include "strata/core/halo_replay.hpp"
+#if defined(STRATA_HALO_Q4_BUILD)
+#include "strata/core/halo_q4.hpp"
+#include "strata/prefill/gemm.hpp"
+#endif
 #include "../backends/cuda/native_bf16.cuh"
 #include "../backends/cuda/schedule_scope.hpp"
 #include "strata/core/dispatch_stats.hpp"
@@ -383,6 +389,165 @@ gr_write_norm_rs_exact_tok_kernel(float* __restrict__ R, const float* __restrict
 // the same bits, and R is not read back
 constexpr int GRW_PER = (N + 255) / 256;
 constexpr int GRW_PER4 = ((N / 4) + 255) / 256;
+
+#if defined(STRATA_HALO_Q4_BUILD)
+template <class X> __device__ __forceinline__ void halo_stream_out(X* ptr, X x) {
+    using V = uint32_t __attribute__((ext_vector_type(sizeof(X) / 4), may_alias));
+    __builtin_nontemporal_store(__builtin_bit_cast(V, x), reinterpret_cast<V*>(ptr));
+}
+template <class X> __device__ __forceinline__ X halo_stream_in(const X* ptr) {
+    using V = uint32_t __attribute__((ext_vector_type(sizeof(X) / 4), may_alias));
+    return __builtin_bit_cast(X, __builtin_nontemporal_load(reinterpret_cast<const V*>(ptr)));
+}
+template <int P, bool COMBINE, bool FAST, int CARRY = 0>
+__global__ void __launch_bounds__(256 * P)
+    halo_siblings(float* __restrict__ R, const float* __restrict__ bo, const float* __restrict__ inj, int64_t inj_ld,
+                  const float* __restrict__ w, float eps, float* __restrict__ rs_out, uint16_t* __restrict__ xn16, int64_t ldx,
+                  const uint16_t* __restrict__ wf, float* __restrict__ partial, const uint16_t* __restrict__ Dm,
+                  const int32_t* __restrict__ slot, const float* __restrict__ coeff, const float4* __restrict__ shared,
+                  const float* __restrict__ sg, const float* __restrict__ previous = nullptr) {
+    const int sub = threadIdx.x / 256, tid = threadIdx.x % 256;
+
+    __shared__ float sh[32];
+    __shared__ float rawxi[32 * P];
+    auto* xi = rawxi + 32 * sub;
+    __shared__ __align__(16) float rawxs[N * P];
+    auto* xs = rawxs + N * sub;               // the vector path's row, read back in the scalar thread order
+    const int64_t row = P * blockIdx.x + sub; // t * 4 + c
+    const int64_t t = row / HC;
+    const int c = (int)(row % HC);
+    float* r = R + row * N;
+    const int64_t xo = t * ldx + (int64_t)c * N;
+    const float sc = 2.0f * sigm(inj[t * inj_ld + c] / (float)HC);
+    if constexpr ((N & 3) == 0) {
+        if ((((uintptr_t)r | (uintptr_t)(bo + t * N) | (uintptr_t)(w + c * N)) & 15u) == 0 &&
+            (((uintptr_t)(xn16 + xo)) & 7u) == 0) {
+            constexpr int N4 = N / 4;
+            float4* r4 = reinterpret_cast<float4*>(r);
+            const float4* bo4 = reinterpret_cast<const float4*>(bo + t * N);
+            const float4* w4 = reinterpret_cast<const float4*>(w + c * N);
+            uint2* x4 = xn16 ? reinterpret_cast<uint2*>(xn16 + xo) : nullptr;
+            // #6776: the vector loads and stores stay, but the sum of squares must keep the scalar path's order
+            // (thread t adds x*x over d = t + 256 k, k ascending), or rs differs in the last bit and the BF16 rows
+            // flip near-ties.  The written row goes through shared memory so each thread can read its own
+            // d = t + 256 k elements; x*x + ss is the same expression as gr_norm_rs_kernel's loop.
+
+            __shared__ float4 data[COMBINE ? N / 4 : 1];
+            if constexpr (COMBINE) {
+                if (threadIdx.x < N / 4) {
+                    int d4 = threadIdx.x, d = d4 * 4, i = int(t) * N / 4 + d4;
+                    uint2 raw[KU];
+                    float ww[KU];
+#pragma unroll
+                    for (int k = 0; k < KU; ++k) {
+                        ww[k] = coeff[t * KU + k];
+                        const int64_t r = slot[t * KU + k];
+                        raw[k] = *reinterpret_cast<const uint2*>(Dm + r * N + d);
+                    }
+                    float4 s = make_float4(0.0f, 0.0f, 0.0f, 0.0f);
+#pragma unroll
+                    for (int k = 0; k < KU; ++k) {
+                        const float a = __half2float(__ushort_as_half((unsigned short)(raw[k].x & 0xffffu))),
+                                    b = __half2float(__ushort_as_half((unsigned short)(raw[k].x >> 16)));
+                        const float c = __half2float(__ushort_as_half((unsigned short)(raw[k].y & 0xffffu))),
+                                    e = __half2float(__ushort_as_half((unsigned short)(raw[k].y >> 16)));
+                        s.x = fmaf(ww[k], a, s.x);
+                        s.y = fmaf(ww[k], b, s.y);
+                        s.z = fmaf(ww[k], c, s.z);
+                        s.w = fmaf(ww[k], e, s.w);
+                    }
+                    const float g = sigm(sg[t]);
+                    const float4 sh = shared[i];
+                    data[d4] = make_float4(s.x + sh.x * g, s.y + sh.y * g, s.z + sh.z * g, s.w + sh.w * g);
+                }
+                pf_lds_barrier();
+                bo4 = data;
+            }
+            float4 v[GRW_PER4];
+            int k = 0;
+#pragma unroll
+            for (int d4 = tid; d4 < N4; d4 += 256, ++k) {
+                float4 rv = halo_stream_in(r4 + d4);
+                if constexpr (CARRY == 2) {
+                    const float4 update = reinterpret_cast<const float4*>(bo + t * N)[d4];
+                    const float coeff = 2.f * sigm(previous[t * HC + c] / (float)HC);
+                    rv.x = fmaf(update.x, coeff, rv.x);
+                    rv.y = fmaf(update.y, coeff, rv.y);
+                    rv.z = fmaf(update.z, coeff, rv.z);
+                    rv.w = fmaf(update.w, coeff, rv.w);
+                }
+                const float4 bv = bo4[d4];
+                const float4 xv =
+                    make_float4(fmaf(bv.x, sc, rv.x), fmaf(bv.y, sc, rv.y), fmaf(bv.z, sc, rv.z), fmaf(bv.w, sc, rv.w));
+                if constexpr (CARRY != 1) halo_stream_out(r4 + d4, xv);
+                v[k] = xv;
+                reinterpret_cast<float4*>(xs)[d4] = xv;
+            }
+            __syncthreads();
+            float ss = 0.0f;
+#pragma unroll
+            for (int d = tid; d < N; d += 256)
+                ss += xs[d] * xs[d];
+            const int ln = tid & 31, wr = tid >> 5;
+            float tot = warp_sum(ss);
+            if (!ln) sh[sub * 8 + wr] = tot;
+            pf_lds_barrier();
+            float sm = ln < 8 ? sh[sub * 8 + ln] : 0.f;
+            if constexpr (FAST) {
+#pragma unroll
+                for (int d = 4; d; d /= 2)
+                    sm += __shfl_xor(sm, d);
+                sm = __shfl(sm, 0);
+            } else
+                sm = __shfl(warp_sum(sm), 0);
+            const float rs = rsqrtf(sm / (float)N + eps);
+            if (tid == 0) rs_out[row] = rs;
+            k = 0;
+            float acc[4] = {};
+#pragma unroll
+            for (int d4 = tid; d4 < N4; d4 += 256, ++k) {
+                const float4 wv = w4[d4];
+                const float y0 = v[k].x * rs * wv.x, y1 = v[k].y * rs * wv.y;
+                const float y2 = v[k].z * rs * wv.z, y3 = v[k].w * rs * wv.w;
+                const uint16_t h0 = act16(y0), h1 = act16(y1), h2 = act16(y2), h3 = act16(y3);
+                auto qout = make_uint2(uint32_t(h0) | (uint32_t(h1) << 16), uint32_t(h2) | (uint32_t(h3) << 16));
+                halo_stream_out(x4 + d4, qout);
+                const float f0 = __uint_as_float(uint32_t(h0) << 16), f1 = __uint_as_float(uint32_t(h1) << 16);
+                const float f2 = __uint_as_float(uint32_t(h2) << 16), f3 = __uint_as_float(uint32_t(h3) << 16);
+#pragma unroll
+                for (int j = 0; j < 4; j++) {
+                    uint2 wd = __ldg(reinterpret_cast<const uint2*>(wf + j * 8192 + c * 2048) + d4);
+                    float v0 = fmaf(f0, __uint_as_float(wd.x << 16), acc[j]);
+                    float v1 = fmaf(f1, __uint_as_float(wd.x & 0xffff0000u), v0);
+                    float v2 = fmaf(f2, __uint_as_float(wd.y << 16), v1);
+                    acc[j] = fmaf(f3, __uint_as_float(wd.y & 0xffff0000u), v2);
+                }
+            }
+            int lane = tid & 31, wave = tid >> 5;
+#pragma unroll
+            for (int j = 0; j < 4; j++) {
+                float r = warp_sum(acc[j]);
+                if (!lane) xi[8 * j + wave] = r;
+            }
+            pf_lds_barrier();
+            if (wave == 0) {
+                float x = xi[lane];
+#pragma unroll
+                for (int i = 4; i; i /= 2)
+                    x += __shfl_xor(x, i);
+                if ((lane & 7) == 0) partial[row * 4 + lane / 8] = x;
+            }
+        }
+    }
+}
+__global__ void halo_gr_join(const float* partial, float* output, int size) {
+    int i = blockDim.x * blockIdx.x + threadIdx.x;
+    if (i >= size * 4) return;
+    const auto* r = partial + (i / 4) * 16 + (i % 4);
+    output[i] = (r[0] + r[4]) + (r[8] + r[12]);
+}
+
+#endif
 __global__ void __launch_bounds__(256) gr_write_norm_rs_kernel(float* __restrict__ R, const float* __restrict__ bo,
                                                                const float* __restrict__ inj, int64_t inj_ld,
                                                                const float* __restrict__ w, float eps,
@@ -3601,6 +3766,248 @@ __global__ void __launch_bounds__(GW_NW * 32) gdn_wmma_scan_kernel(float* __rest
 #pragma unroll
         for (int v = 0; v < 8; ++v) state[(size_t) (16 * j + 2 * v + hi) * rs + (size_t) vh * S + col] = s[j][v];
 }
+#if defined(STRATA_HALO_Q4_BUILD)
+namespace stripe {
+template <int tile> __device__ int swiz(int t, int d, int n) {
+    return (t / tile * tile) * n + (d / S * tile + (t & (tile - 1))) * S + (d % S);
+}
+__global__ void __launch_bounds__(32 * GW_VPK)
+    gdn_wmma_prep_kernel(const float* __restrict__ h, const float* __restrict__ gate, const float* __restrict__ beta,
+                         _Float16* __restrict__ tp, int64_t T) {
+    __shared__ float sa[GW_VPK][GW_CK * GW_CK], sg[GW_VPK][GW_CK], sb[GW_VPK][GW_CK];
+    const int qh = blockIdx.x, ch = blockIdx.y, w = threadIdx.x >> 5, l = threadIdx.x & 31, c = l & 15, hi = l >> 4;
+    const int vh = qh + w * HK;
+    const int64_t t0 = (int64_t)ch * GW_CK;
+    gw_f8 kk = {}, qk = {}; // k_t.k_i and q_t.k_i (lane: column i = c, rows t = 2v + hi)
+    {
+        const bool ok = t0 + c < T; // past the end: zero rows
+        const int tt = ok ? t0 + c : 0;
+        const auto* hh = reinterpret_cast<const _Float16*>(h);
+        const auto* q = hh + swiz<16>(tt, qh * S, 4096);
+        const auto* k = hh + swiz<16>(tt, HK * S + qh * S, 4096);
+#pragma unroll
+        for (int j = 0; j < S / 16; ++j) {
+            gw_h16 ka, qa;
+            __builtin_memcpy(&ka, k + 16 * j, 32);
+            __builtin_memcpy(&qa, q + 16 * j, 32);
+            if (!ok) {
+                ka = {};
+                qa = {};
+            }
+            kk = gw_mma(ka, ka, kk); // B = K^T: lane i holds column i of K^T, row i of K - the A operand itself
+            qk = gw_mma(qa, ka, qk);
+        }
+    }
+    if (l < GW_CK) { // past the end: gate 0, beta 0
+        const bool ok = t0 + l < T;
+        float g = ok ? gate[(t0 + l) * HV + vh] : 0.0f;
+#pragma unroll
+        for (int o = 1; o < GW_CK; o <<= 1) {
+            const float u = __shfl_up(g, o, GW_CK);
+            if (l >= o) g += u;
+        }
+        sg[w][l] = g;
+        sb[w][l] = ok ? beta[(t0 + l) * HV + vh] : 0.0f;
+    }
+    gw_lds_wait(); // the wave's own LDS writes, read across its lanes
+    _Float16* out = tp + ((int64_t)ch * HV + vh) * (2 * GW_CK * GW_CK);
+#pragma unroll
+    for (int v = 0; v < 8; ++v) {
+        const int t = 2 * v + hi;
+        sa[w][t * GW_CK + c] = c < t ? sb[w][t] * __expf(sg[w][t] - sg[w][c]) * kk[v] : 0.0f;
+        out[GW_CK * GW_CK + t * GW_CK + c] = (_Float16)(c <= t ? __expf(sg[w][t] - sg[w][c]) * qk[v] : 0.0f);
+    }
+    gw_lds_wait();
+    if (l < GW_CK) { // lane c: column c of T = (I + A)^-1 by forward substitution
+        float tc[GW_CK];
+#pragma unroll
+        for (int t = 0; t < GW_CK; ++t) {
+            float v = t == c ? 1.0f : 0.0f;
+#pragma unroll
+            for (int k = 0; k < t; ++k)
+                v = fmaf(-sa[w][t * GW_CK + k], tc[k], v);
+            tc[t] = v;
+            out[t * GW_CK + c] = (_Float16)v;
+        }
+    }
+}
+
+// A thread's slice of a chunk in the scan (token threadIdx / 16, columns (threadIdx % 16) * 8 .. + 7): k, q and v,
+// loaded a chunk ahead, and one word of the chunk's T and P; lanes 0..15 of wave 0 also gate and beta of token l.
+// Rows past the end read the last row (finite: their gate and beta become 0 at staging, which keeps them out of the
+// state, of the real rows' products and of the output) - no select on the loaded values, which would wait for them.
+struct GwChunk {
+    gw_h8 k, q;
+    gw_f4 v0, v1;
+    float g, b;
+    unsigned tp;
+};
+__device__ __forceinline__ void gw_load(GwChunk& in, const float* __restrict__ h, const float* __restrict__ gate,
+                                        const float* __restrict__ beta, const unsigned* __restrict__ tp, int64_t t0, int64_t T,
+                                        int vh, int qh) {
+    const int t = threadIdx.x >> 4, r = (threadIdx.x & 15) * 8;
+    const int tt = std::min<int64_t>(t0 + t, T - 1);
+    const auto* hh = reinterpret_cast<const _Float16*>(h);
+    in.tp = tp[((t0 / GW_CK) * HV + vh) * (GW_CK * GW_CK) + threadIdx.x];
+    in.k = *reinterpret_cast<const gw_h8*>(hh + swiz<16>(tt, HK * S + qh * S + r, 4096));
+    in.q = *reinterpret_cast<const gw_h8*>(hh + swiz<16>(tt, qh * S + r, 4096));
+    const auto* v = h + swiz<16>(tt, vh * S + r, 4096) + ((int(T) + 16 - 1) & -16) * 2048;
+    in.v0 = *reinterpret_cast<const gw_f4*>(v);
+    in.v1 = *reinterpret_cast<const gw_f4*>(v + 4);
+    if (threadIdx.x < GW_CK) {
+        const int64_t tl = std::min<int64_t>(t0 + threadIdx.x, T - 1);
+        in.g = gate[tl * HV + vh];
+        in.b = beta[tl * HV + vh];
+    }
+}
+// Per chunk: stage it (k / q FP16, k also transposed, v, the gate's running sum, beta, T and P); barrier (1); store
+// the previous chunk's output rows (the z gate on its normed output, 16 bytes a thread); X = K S0, QS = Q S0; Y, D,
+// o and the wave's sums of o^2; the state update; barrier (2); the norm.  LDS is single-buffered: an array written in
+// the staging of chunk c + 1 or after its barrier (2) was last read before that wave reached barrier (1) of c + 1.
+__global__ void __launch_bounds__(GW_NW * 32)
+    gdn_wmma_scan_kernel(float* __restrict__ state, const float* __restrict__ h, const float* __restrict__ gate,
+                         const float* __restrict__ beta, const float* __restrict__ z, const float* __restrict__ gamma,
+                         const unsigned* __restrict__ tp, float eps, uint16_t* __restrict__ y16, int64_t T, int64_t ld16,
+                         HaloGdnMarks marks) {
+    __shared__ __attribute__((aligned(16))) _Float16 sk[GW_CK * GW_KP], sq[GW_CK * GW_KP], skt[S * GW_CK],
+        stp[2 * GW_CK * GW_CK];
+    __shared__ __attribute__((aligned(16))) float sv[GW_CK * S], so[GW_CK * S], sn[GW_CK * GW_NW];
+    __shared__ float sg[GW_CK], sb[GW_CK], sgam[S];
+    const _Float16 *st_ = stp, *sp_ = stp + GW_CK * GW_CK; // T, P
+    const int vh = blockIdx.x / 2 + (blockIdx.x % 2) * 16, qh = vh % HK, w = threadIdx.x >> 5, l = threadIdx.x & 31, c = l & 15,
+              hi = l >> 4;
+    const int col = 16 * w + c;                                   // this lane's column in the products
+    const int st = threadIdx.x >> 4, sr = (threadIdx.x & 15) * 8; // this thread's staging slice
+    const size_t rs = (size_t)HV * S;
+    const GwSel ps = gw_sel(hi);
+    gw_f8 s[S / 16]; // the state: rows 16j + 2v + hi, column col
+#pragma unroll
+    for (int j = 0; j < S / 16; ++j)
+#pragma unroll
+        for (int v = 0; v < 8; ++v)
+            s[j][v] = state[(size_t)(16 * j + 2 * v + hi) * rs + (size_t)vh * S + col];
+    if (threadIdx.x < S) sgam[threadIdx.x] = gamma[threadIdx.x];
+    const float out_scale = rsqrtf((float)S);
+    GwChunk cur;
+    gw_load(cur, h, gate, beta, tp, 0, T, vh, qh);
+    unsigned touched = 0;
+    gw_f4 z0 = {}, z1 = {};             // the z slice of the chunk whose output rows are stored next
+    auto store_rows = [&](int64_t c0) { // the output rows of the chunk at c0 (its norm in so): z gate, FP16
+        if (c0 + st >= T) return;
+        const float* o = &so[st * S + sr];
+        gw_h8 r;
+#pragma unroll
+        for (int i = 0; i < 8; ++i)
+            r[i] = (_Float16)(o[i] * sigm(i < 4 ? z0[i] : z1[i - 4]));
+        *reinterpret_cast<uint4*>(y16 + (c0 + st) * ld16 + vh * S + sr) = __builtin_bit_cast(uint4, r);
+    };
+    for (int64_t t0 = 0; t0 < T; t0 += GW_CK) {
+        { // stage this chunk
+            gw_h8 kh, qq;
+#pragma unroll
+            for (int i = 0; i < 8; ++i) {
+                kh[i] = cur.k[i];
+                qq[i] = cur.q[i];
+                skt[(sr + i) * GW_CK + st] = kh[i];
+            }
+            *reinterpret_cast<uint4*>(&sk[st * GW_KP + sr]) = __builtin_bit_cast(uint4, kh);
+            *reinterpret_cast<uint4*>(&sq[st * GW_KP + sr]) = __builtin_bit_cast(uint4, qq);
+            *reinterpret_cast<gw_f4*>(&sv[st * S + sr]) = cur.v0;
+            *reinterpret_cast<gw_f4*>(&sv[st * S + sr + 4]) = cur.v1;
+            reinterpret_cast<unsigned*>(stp)[threadIdx.x] = cur.tp;
+            if (threadIdx.x < GW_CK) { // past the end: gate 0, beta 0
+                const bool ok = t0 + l < T;
+                float g = ok ? cur.g : 0.0f;
+#pragma unroll
+                for (int o = 1; o < GW_CK; o <<= 1) {
+                    const float u = __shfl_up(g, o, GW_CK);
+                    if (l >= o) g += u;
+                }
+                sg[l] = g;
+                sb[l] = ok ? cur.b : 0.0f;
+            }
+        }
+        if (t0 + GW_CK < T) gw_load(cur, h, gate, beta, tp, t0 + GW_CK, T, vh, qh); // lands during this chunk
+        const unsigned touch_now = 0u;
+        gw_lds_barrier(); // (1) this chunk staged; the previous chunk's norm in so
+        if (t0 > 0) store_rows(t0 - GW_CK);
+        __asm__ volatile("" ::"v"(touched)); // the previous touch, consumed here
+        touched = touch_now;
+        { // this chunk's z slice, for its output rows after barrier (1) of the next chunk
+            const int64_t tz = std::min<int64_t>(t0 + st, T - 1);
+            z0 = *reinterpret_cast<const gw_f4*>(z + swiz<1>(int(tz), vh * S + sr, 4096));
+            z1 = *reinterpret_cast<const gw_f4*>(z + swiz<1>(int(tz), vh * S + sr, 4096) + 4);
+        }
+        gw_f8 x = {}, qs = {}; // K S0 and Q S0, this wave's columns
+#pragma unroll
+        for (int j = 0; j < S / 16; ++j) {
+            const gw_h16 b = gw_acc_to_b(s[j], ps);
+            x = gw_mma(gw_ld(sk + c * GW_KP + 16 * j), b, x);
+            qs = gw_mma(gw_ld(sq + c * GW_KP + 16 * j), b, qs);
+        }
+        gw_f8 y;
+#pragma unroll
+        for (int v = 0; v < 8; ++v) {
+            const int t = 2 * v + hi;
+            y[v] = sb[t] * (sv[t * S + col] - __expf(sg[t]) * x[v]);
+        }
+        const gw_f8 d = gw_mma(gw_ld(st_ + c * GW_CK), gw_acc_to_b(y, ps), gw_f8{});
+        gw_f8 o;
+#pragma unroll
+        for (int v = 0; v < 8; ++v)
+            o[v] = __expf(sg[2 * v + hi]) * qs[v];
+        o = gw_mma(gw_ld(sp_ + c * GW_CK), gw_acc_to_b(d, ps), o);
+#pragma unroll
+        for (int v = 0; v < 8; ++v) { // the wave's 16 columns of o^2 per token, then the 8 waves' through LDS
+            o[v] *= out_scale;
+            float p = o[v] * o[v];
+#pragma unroll
+            for (int m = 1; m < 16; m <<= 1)
+                p += __shfl_xor(p, m);
+            if (c == 0) sn[(2 * v + hi) * GW_NW + w] = p;
+        }
+        const float gl = sg[GW_CK - 1];
+        gw_f8 dd;
+#pragma unroll
+        for (int v = 0; v < 8; ++v)
+            dd[v] = __expf(gl - sg[2 * v + hi]) * d[v];
+        const gw_h16 db = gw_acc_to_b(dd, ps);
+        const float eg = __expf(gl);
+#pragma unroll
+        for (int j = 0; j < S / 16; ++j)
+            s[j] = gw_mma(gw_ld(skt + (16 * j + c) * GW_CK), db, s[j] * eg);
+        if (t0 + GW_CK == marks.rows[0] || t0 + GW_CK == marks.rows[1] || t0 + GW_CK == marks.rows[2]) {
+            float* dst = marks.dest[t0 + GW_CK == marks.rows[0] ? 0 : (t0 + GW_CK == marks.rows[1] ? 1 : 2)];
+#pragma unroll
+            for (int j = 0; j < S / 16; ++j)
+#pragma unroll
+                for (int v = 0; v < 8; ++v)
+                    dst[(size_t)(16 * j + 2 * v + hi) * rs + vh * S + col] = s[j][v];
+        }
+        gw_lds_barrier(); // (2) the sums of o^2
+        const float g_col = sgam[col];
+#pragma unroll
+        for (int v = 0; v < 8; ++v) {
+            const int t = 2 * v + hi;
+            const gw_f4 n0 = *reinterpret_cast<const gw_f4*>(&sn[t * GW_NW]),
+                        n1 = *reinterpret_cast<const gw_f4*>(&sn[t * GW_NW + 4]);
+            const float ss = n0[0] + n0[1] + n0[2] + n0[3] + n1[0] + n1[1] + n1[2] + n1[3];
+            so[t * S + col] = o[v] * rsqrtf(ss * (1.0f / S) + eps) * g_col;
+        }
+    }
+    __asm__ volatile("" ::"v"(touched));
+    gw_lds_barrier();
+    store_rows((T - 1) / GW_CK * GW_CK);
+    __asm__ volatile("" : "+s"(state)); // the state's addresses recomputed here, not kept (spilled) since the start
+#pragma unroll
+    for (int j = 0; j < S / 16; ++j)
+#pragma unroll
+        for (int v = 0; v < 8; ++v)
+            state[(size_t)(16 * j + 2 * v + hi) * rs + (size_t)vh * S + col] = s[j][v];
+}
+
+} // namespace stripe
+#endif
 #include "gdn_wmma12.inc"
 // The opt-in chunked recurrence on gfx11 and gfx12 (STRATA_GDN_CHUNKED=1): false (nothing launched) on another part.  y, the
 // FP32 scratch of the other kernels (T x 6144 floats), holds T and P (1 KB per chunk and value head: T x 3 KB).
@@ -4050,6 +4457,47 @@ __global__ void moe_scatter_add_kernel(const float* __restrict__ Dm, const int32
 }
 
 // ---------------------------------------------------------------- QSA helpers
+#if defined(STRATA_HALO_Q4_BUILD) && defined(STRATA_USE_HIP)
+// The draft projections read the half image only. Keep the 256-lane RMS
+// reduction, but don't copy or write back an entire normalised FP32 matrix.
+template <int C>
+__global__ void halo_draft_image_kernel(const float* __restrict__ from, const float* __restrict__ weight,
+                                        uint16_t* __restrict__ dst, float eps) {
+    __shared__ float sh[32];
+    const int base = blockIdx.x * C + threadIdx.x;
+    float ss = 0.f;
+    float val[C / 256];
+#pragma unroll
+    for (int j = 0; j < C / 256; j++) {
+        val[j] = from[base + j * 256];
+        ss = __fmaf_rn(val[j], val[j], ss);
+    }
+    const float s = rsqrtf(block_sum(ss, sh) / float(C) + eps);
+#pragma unroll
+    for (int j = 0; j < C / 256; j++)
+        dst[base + j * 256] = hf_sat(s * val[j] * weight[threadIdx.x + j * 256]);
+}
+
+__global__ void halo_draft_add_kernel(const float* __restrict__ h, const float* __restrict__ e, const float* __restrict__ w,
+                                      float* __restrict__ R, float* __restrict__ rs, uint16_t* __restrict__ xn, float eps) {
+    __shared__ float sh[32];
+    const int row = blockIdx.x, b = row * N + threadIdx.x;
+    const int eb = (row / HC) * N + threadIdx.x, wb = (row % HC) * N + threadIdx.x;
+    float ss = 0.f;
+    float val[N / 256];
+#pragma unroll
+    for (int j = 0; j < N / 256; j++) {
+        val[j] = h[b + j * 256] + e[eb + j * 256];
+        R[b + j * 256] = val[j];
+        ss = __fmaf_rn(val[j], val[j], ss);
+    }
+    const float s = rsqrtf(block_sum(ss, sh) / float(N) + eps);
+    if (!threadIdx.x) rs[row] = s;
+#pragma unroll
+    for (int j = 0; j < N / 256; j++)
+        xn[b + j * 256] = act16(val[j] * s * w[wb + j * 256]);
+}
+#endif
 __global__ void rms_rows_kernel(float* __restrict__ x, const float* __restrict__ w, int64_t cols, int64_t ld, float eps) {
     __shared__ float sh[32];
     float* r = x + (int64_t) blockIdx.x * ld;
@@ -4092,13 +4540,62 @@ __global__ void rope_kernel(float* __restrict__ x, int64_t heads, int64_t dim, i
 // Idea: halo-box/strix-llama.cpp #213 ("fused RMS norm + multi-section RoPE", MIT, The ggml authors); the kernel is ours.
 // in[t * in_ts + h * in_hs + d] -> out[t * out_ts + h * dim + d]; in and out may be the same buffer (a block reads its whole
 // row before it writes).  dim <= 256 and >= 64; the first 64 dims are rotated (pair, pair + 32).
+#if defined(STRATA_HALO_Q4_BUILD)
+template <bool TAB, int D, int H, int GAP>
+__global__ void __launch_bounds__(256)
+    wave_rms_kernel(const float* in, float* out, const float* __restrict__ w, int64_t tokens, float eps, int64_t pos0,
+                    float theta_scale, float freq_scale, float corr_low, float corr_high, float ext_factor, float mscale,
+                    const int32_t* __restrict__ mtab, strata::kernels::RopeTab rt) {
+    int row = blockIdx.x * 8 + threadIdx.x / 32;
+    int lane = threadIdx.x & 31;
+    const int t = row / H;
+    if (t >= tokens) return;
+    const float* p = in + row * GAP;
+    float* dest = out + row * D;
+    constexpr int L = D / 32;
+    float b[L], r[L];
+#pragma unroll
+    for (int i = 0; i < L; ++i)
+        b[i] = p[i * 32 + lane];
+#pragma unroll
+    for (int i = 0; i < L; ++i) {
+        float ss = b[i] * b[i];
+#if defined(__HIP_DEVICE_COMPILE__)
+        asm volatile("" : "+v"(ss));
+#endif
+        r[i] = warp_sum(ss);
+    }
+#pragma unroll
+    for (int j = L / 2; j; j /= 2) {
+#pragma unroll
+        for (int i = 0; i < L; ++i)
+            if (i < j) r[i] += r[i + j];
+    }
+    const float sc = rsqrtf(r[0] / float(D) + eps);
+#pragma unroll
+    for (int i = 0; i < L; ++i)
+        b[i] = sc * b[i] * w[i * 32 + lane];
+    int pair = lane;
+    float c, s;
+    if (!(TAB && strata::kernels::rope_tab_cs(rt, strata::kernels::mrope_pos(mtab, (int)(pos0 + t), pair), pair, c, s))) {
+        const float theta_extrap =
+            (float)strata::kernels::mrope_pos(mtab, (int)(pos0 + t), pair) * powf(theta_scale, (float)pair);
+        strata::kernels::rope_scaled_angle(theta_extrap, freq_scale, corr_low, corr_high, ext_factor, mscale, pair, c, s);
+    }
+
+    dest[pair] = b[0] * c - b[1] * s;
+    dest[pair + 32] = b[0] * s + b[1] * c;
+#pragma unroll
+    for (int i = 2; i < L; ++i)
+        dest[i * 32 + lane] = b[i];
+}
+#endif
 template <bool TAB>
-__global__ void __launch_bounds__(256) rms_rope_rows_kernel(const float* in, int64_t in_ts, int64_t in_hs, float* out,
-                                                            int64_t out_ts, const float* __restrict__ w, int64_t heads,
-                                                            int64_t dim, float eps, int64_t pos0, float theta_scale,
-                                                            float freq_scale, float corr_low, float corr_high,
-                                                            float ext_factor, float mscale, const int32_t* __restrict__ mtab,
-                                                            strata::kernels::RopeTab rt) {
+__global__ void __launch_bounds__(256)
+    rms_rope_rows_kernel(const float* in, int64_t in_ts, int64_t in_hs, float* out, int64_t out_ts, const float* __restrict__ w,
+                         int64_t heads, int64_t dim, float eps, int64_t pos0, float theta_scale, float freq_scale,
+                         float corr_low, float corr_high, float ext_factor, float mscale, const int32_t* __restrict__ mtab,
+                         strata::kernels::RopeTab rt) {
     __shared__ float sh[32];
     __shared__ float sv[256];
     const int64_t row = blockIdx.x;             // t * heads + h
@@ -4149,6 +4646,33 @@ __global__ void gate_attn_kernel(const float* __restrict__ a, const float* __res
 
 // one block per (token, kv head, 64-value group); 64 threads. KV streaming: the pool page only if the block is
 // resident (table >= 0), and the host copy and the prompt path's staging pool (both identity layout) when given.
+#if defined(STRATA_HALO_Q4_BUILD)
+__global__ void __launch_bounds__(256)
+    halo_pack_kv(const float* __restrict__ key, const float* __restrict__ value, int pos0, const int* table, int page_size,
+                 int8_t* kq, int8_t* vq, uint16_t* ks, uint16_t* vs, int stride) {
+    const int t = blockIdx.x;
+    int l = threadIdx.x & 31, idx = threadIdx.x >> 5;
+    int p = pos0 + t, page = table[p / page_size];
+    if (page < 0) return;
+    int r = (page * 2 + (idx >> 2)) * page_size + p % page_size;
+    int group = r * 4 + (idx % 4);
+#pragma unroll
+    for (int a = 0; a < 2; a++) {
+        const float2 pair = *(const float2*)((a ? value : key) + t * stride + idx * 64 + 2 * l);
+        float am = fmaxf(fabsf(pair.x), fabsf(pair.y));
+#pragma unroll
+        for (int i = 16; i; i /= 2)
+            am = fmaxf(am, __shfl_xor(am, i));
+        uint16_t s = hf(am / 127.0f);
+        float sf = __half2float(__ushort_as_half(s));
+        auto code = [&](float x) { return sf > 0.f ? max(-127, min(127, __float2int_rn(x / sf))) : 0; };
+        int u = code(pair.x), v = code(pair.y);
+        if (l == 0) (a ? vs : ks)[group] = s;
+        uint16_t q = uint16_t((u & 255) | ((v & 255) << 8));
+        __builtin_memcpy((a ? vq : kq) + group * 64 + 2 * l, &q, 2);
+    }
+}
+#endif
 __global__ void kv_append_kernel(const float* __restrict__ K, const float* __restrict__ V, int64_t pos0,
                                  const int32_t* __restrict__ table, int64_t page_size, uint16_t* k_pool,
                                  uint16_t* v_pool, int8_t* k_q, int8_t* v_q, uint16_t* k_scale, uint16_t* v_scale,
@@ -4320,6 +4844,10 @@ __global__ void __launch_bounds__(512) gr_upmix_kernel(const uint16_t* __restric
         if (mixed_h) mixed_h[t * N + d] = hf(s);
     }
 }
+
+#if defined(STRATA_HALO_Q4_BUILD)
+#include "halo_upmix.inc"
+#endif
 
 // STRATA_R9700_Q4 (gfx1201): RDNA 4 wave32 WMMA fused HC up + gr_mix_r (eliminates 134 MB/sublayer `gated` write+read!).
 typedef __bf16   um_b8 __attribute__((ext_vector_type(8)));
@@ -5147,6 +5675,17 @@ void kv_append(const float* K, const float* V, int64_t T, int64_t pos0, const in
     if (T <= 0) return;
     strata::dispatch::Stats::get().note(!k_pool?"kv_prefill_int8":
         storage==memory::KvFormat::Bf16?"kv_prefill_bf16":"kv_prefill_fp16");
+#if defined(STRATA_HALO_Q4_BUILD)
+    if (::strata::core::halo_q4_wide() && !strata::kernels::kv_fp8_enabled() && !k_pool && !v_pool && k_q && v_q && k_scale &&
+        v_scale && (!host || !host->present()) && (!stage || !stage->present()) && storage == memory::KvFormat::Int8 &&
+        T >= 1024 && T <= 32768 && pos0 >= 0 && pos0 < 1048576 && page_size > 0 && page_size <= 65536 &&
+        (ld_kv == 512 || ld_kv == 1024 || !ld_kv) && !((uintptr_t(K) | uintptr_t(V)) & 7u)) {
+        halo_pack_kv<<<T, 256, 0, (cudaStream_t)stream>>>(K, V, pos0, page_table, (int)page_size, k_q, v_q, k_scale, v_scale,
+                                                          ld_kv ? ld_kv : 512);
+        check("halo_pack_kv");
+        return;
+    }
+#endif
     kv_append_kernel<<<dim3((unsigned) T, 2, 8), 64, 0, (cudaStream_t) stream>>>(
         K, V, pos0, page_table, page_size, k_pool, v_pool, k_q, v_q, k_scale, v_scale,
         host ? *host : strata::kernels::KvHostPools{}, stage ? *stage : strata::kernels::KvHostPools{},
@@ -5217,6 +5756,20 @@ void gr_norm(const float* R, const float* w_norm, float eps, float* xn, uint16_t
     gr_norm_kernel<<<(unsigned) (T * HC), 256, 0, (cudaStream_t) stream>>>(R, w_norm, eps, xn, xn16, xn16_lo, f16img ? 1 : 0);
     check("gr_norm");
 }
+#if defined(STRATA_HALO_Q4_BUILD) && defined(STRATA_USE_HIP)
+void halo_draft_images(const float* e, const float* h, const float* ew, const float* hw, uint16_t* eh, uint16_t* hh, int n,
+                       float eps, void* stream) {
+    auto st = (cudaStream_t)stream;
+    halo_draft_image_kernel<2048><<<n, 256, 0, st>>>(e, ew, eh, eps);
+    halo_draft_image_kernel<8192><<<n, 256, 0, st>>>(h, hw, hh, eps);
+    check("draft images");
+}
+void halo_draft_add(const float* h, const float* e, const float* w, float* R, float* rs, uint16_t* xn, int n, float eps,
+                    void* stream) {
+    halo_draft_add_kernel<<<n * 4, 256, 0, (cudaStream_t)stream>>>(h, e, w, R, rs, xn, eps);
+    check("draft add");
+}
+#endif
 void gr_norm_rs(const float* R, const float* w_norm, float eps, float* rs, uint16_t* xn16, int64_t T, void* stream,
                 uint16_t* xn16_lo, int64_t ldx, bool f16img) {
     gr_norm_rs_kernel<<<(unsigned) (T * HC), 256, 0, (cudaStream_t) stream>>>(R, w_norm, eps, rs, xn16, xn16_lo,
@@ -5266,6 +5819,26 @@ bool gr_down_silu(const uint16_t* xn16, int64_t ldx, const uint16_t* wd, uint16_
 #endif
     return false;
 }
+#if defined(STRATA_HALO_Q4_BUILD)
+bool halo_upmix_panel(const uint16_t* lo16, const uint16_t* w_up, const float* R, const float* rs, const float* w_norm,
+                      float* mixed, uint16_t* mixed16, uint16_t* mixed_h, int64_t T, void* stream, uint16_t* panel,
+                      const float* prior, const float* prev, bool packbf) {
+    if (packbf && prior)
+        halo_upmix_kernel<true, true><<<dim3(N / 32, (unsigned)((T + 127) / 128)), 256, 0, (cudaStream_t)stream>>>(
+            lo16, w_up, R, rs, w_norm, mixed, mixed16, mixed_h, T, panel, prior, prev);
+    else if (packbf)
+        halo_upmix_kernel<false, true><<<dim3(N / 32, (unsigned)((T + 127) / 128)), 256, 0, (cudaStream_t)stream>>>(
+            lo16, w_up, R, rs, w_norm, mixed, mixed16, mixed_h, T, panel);
+    else if (prior)
+        halo_upmix_kernel<true><<<dim3(N / 32, (unsigned)((T + 127) / 128)), 256, 0, (cudaStream_t)stream>>>(
+            lo16, w_up, R, rs, w_norm, mixed, mixed16, mixed_h, T, panel, prior, prev);
+    else
+        halo_upmix_kernel<false><<<dim3(N / 32, (unsigned)((T + 127) / 128)), 256, 0, (cudaStream_t)stream>>>(
+            lo16, w_up, R, rs, w_norm, mixed, mixed16, mixed_h, T, panel);
+    check("halo_upmix_panel");
+    return true;
+}
+#endif
 bool gr_upmix(const uint16_t* lo16, const uint16_t* w_up, const float* R, const float* rs, const float* w_norm,
               float* mixed, uint16_t* mixed16, uint16_t* mixed_h, int64_t T, void* stream, bool r16) {
 #if defined(__HIPCC__)
@@ -5279,6 +5852,15 @@ bool gr_upmix(const uint16_t* lo16, const uint16_t* w_up, const float* R, const 
     });
     if (T <= 0) return false;
     if (gfx11) {
+#if defined(STRATA_HALO_Q4_BUILD)
+        if (N == 2048 && HC == 4 && LR == 256 && !r16 && T >= 1024 && T <= 32768 &&
+            strata::core::halo_q4_env_part("STRATA_HALO_Q4_UPMIX") && !prompt_f16()) {
+            halo_upmix_kernel<false><<<dim3(N / 32, (unsigned)((T + 127) / 128)), 256, 0, (cudaStream_t)stream>>>(
+                lo16, w_up, R, rs, w_norm, mixed, mixed16, mixed_h, T);
+            check("halo_upmix");
+            return true;
+        }
+#endif
         gr_upmix_kernel<<<dim3(N / UM_D, (unsigned) ((T + UM_T - 1) / UM_T)), 512, 0, (cudaStream_t) stream>>>(
             lo16, w_up, R, rs, w_norm, mixed, mixed16, mixed_h, T);
         check("gr_upmix");
@@ -5383,6 +5965,29 @@ bool pf_fuse_combine_write_on() {
 #endif  // STRATA_RTX30_CUDA
 #endif
 }
+
+#if defined(STRATA_HALO_Q4_BUILD)
+void halo_gr_comb(float* R, const float* bo, const float* inj, const float* w, float eps, float* rs_out, uint16_t* xn16,
+                  const uint16_t* wf, float* partial, float* out, int m, void* stream, const uint16_t* Dm, const int32_t* slot,
+                  const float* coeff, const float* shared, const float* sg, bool delay, const float* previous) {
+    auto st = (cudaStream_t)stream;
+    if (delay)
+        halo_siblings<1, false, false, 1><<<m * 4, 256, 0, st>>>(R, bo, inj, 4, w, eps, rs_out, xn16, 8256, wf, partial,
+                                                                 nullptr, nullptr, nullptr, nullptr, nullptr);
+    else if (previous)
+        halo_siblings<2, true, true, 2><<<m * 2, 512, 0, st>>>(R, bo, inj, 4, w, eps, rs_out, xn16, 8256, wf, partial, Dm, slot,
+                                                               coeff, (const float4*)shared, sg, previous);
+    else if (Dm)
+        halo_siblings<2, true, true><<<m * 2, 512, 0, st>>>(R, bo, inj, 4, w, eps, rs_out, xn16, 8256, wf, partial, Dm, slot,
+                                                            coeff, (const float4*)shared, sg);
+    else
+        halo_siblings<1, false, false><<<m * 4, 256, 0, st>>>(R, bo, inj, 4, w, eps, rs_out, xn16, 8256, wf, partial, nullptr,
+                                                              nullptr, nullptr, nullptr, nullptr);
+    check("combined injection");
+    halo_gr_join<<<(m + 63) / 64, 256, 0, st>>>(partial, out, m);
+    check("injection sum");
+}
+#endif
 void gr_write_norm_rs(float* R, const float* bo, const float* inj, int64_t inj_ld, const float* w_norm_next, float eps,
                       float* rs, uint16_t* xn16, int64_t T, void* stream, uint16_t* xn16_lo, int64_t ldx, bool f16img, bool r16) {
     if (T <= 0) return;
@@ -6173,6 +6778,27 @@ void gdn_recurrence_variant(int variant, float* state, const float* h, const flo
                             void* stream, int64_t ld16) {
     gdn_recurrence_impl(variant, state, h, gate, beta, z, gamma, eps, y, y16, T, stream, ld16, /*with_out=*/true);
 }
+#if defined(STRATA_HALO_Q4_BUILD)
+__global__ void halo_ple_mark_kernel(float* out, const float* qn) {
+    const int c = blockIdx.x * 256 + threadIdx.x;
+#pragma unroll
+    for (int i = 0; i < 9; ++i)
+        out[c * 9 + i] = qn[i * 8192 + c];
+}
+void halo_ple_mark(float* out, const float* qn, void* stream) {
+    halo_ple_mark_kernel<<<32, 256, 0, (cudaStream_t)stream>>>(out, qn);
+}
+bool halo_scan(float* state, const float* h, const float* gate, const float* beta, const float* z, const float* gamma,
+               float eps, float* y, uint16_t* y16, int64_t T, void* stream, int64_t ld16, HaloGdnMarks marks) {
+    auto s = (cudaStream_t)stream;
+    if (ld16 <= 0) ld16 = 4096;
+    auto* tp = reinterpret_cast<_Float16*>(y);
+    stripe::gdn_wmma_prep_kernel<<<dim3(HK, (unsigned)((T + 15) / 16)), 64, 0, s>>>(h, gate, beta, tp, T);
+    stripe::gdn_wmma_scan_kernel<<<HV, 256, 0, s>>>(state, h, gate, beta, z, gamma, (const unsigned*)tp, eps, y16, T, ld16,
+                                                    marks);
+    return cudaGetLastError() == cudaSuccess;
+}
+#endif
 void gdn_recurrence(float* state, const float* h, const float* gate, const float* beta, const float* z,
                     const float* gamma, float eps, float* y, uint16_t* y16, int64_t T, void* stream, int64_t ld16) {
     // Aurora (S23): four lanes per column + the grid-stride norm, the same bits (tests/hip/gdn_rec_head.cpp);
@@ -6575,7 +7201,31 @@ void rms_rope_rows(const float* in, int64_t in_ts, int64_t in_hs, float* out, in
     const float theta_scale = powf((float) scaling.freq_base, -2.0f / 64.0f);
     const strata::kernels::RopeKernelArgs k = scaling.kernel_args(64);
     const strata::kernels::RopeTab rt = strata::kernels::rope_table_for(scaling);
-    if (rt.cos != nullptr)
+#if defined(STRATA_HALO_Q4_BUILD)
+    if (::strata::core::halo_q4_wide() && T <= 32768 && T >= 1024 &&
+        ((dim == 256 && heads == 16 && in_ts == 8192 && in_hs == 512 && out_ts == 4096) ||
+         (dim == 256 && heads == 2 && in_ts == 512 && in_hs == 256 && out_ts == 512) ||
+         (dim == 128 && heads == 4 && in_ts == 512 && in_hs == 128 && out_ts == 512))) {
+        auto wave = [&]<int D, int H, int G, bool Tab>() {
+            wave_rms_kernel<Tab, D, H, G><<<(T * H + 7) / 8, 256, 0, (cudaStream_t)stream>>>(
+                in, out, w, T, eps, pos0, theta_scale, k.freq_scale, k.corr_low, k.corr_high, k.ext_factor, k.attn_factor,
+                strata::kernels::mrope_table(), rt);
+        };
+        auto launch = [&]<bool Tab>() {
+            if (heads == 2)
+                wave.template operator()<256, 2, 256, Tab>();
+            else if (heads == 4)
+                wave.template operator()<128, 4, 128, Tab>();
+            else
+                wave.template operator()<256, 16, 512, Tab>();
+        };
+        if (rt.cos)
+            launch.template operator()<true>();
+        else
+            launch.template operator()<false>();
+    } else
+#endif
+        if (rt.cos != nullptr)
         rms_rope_rows_kernel<true><<<(unsigned) (T * heads), 256, 0, (cudaStream_t) stream>>>(
             in, in_ts, in_hs, out, out_ts, w, heads, dim, eps, pos0, theta_scale, k.freq_scale, k.corr_low, k.corr_high,
             k.ext_factor, k.attn_factor, strata::kernels::mrope_table(), rt);

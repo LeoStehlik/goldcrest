@@ -1,3 +1,4 @@
+#include "strata/core/halo_wide.hpp"
 #include "strata/core/halo_replay.hpp"
 // src/prefill/gemm.cu - see include/strata/prefill/gemm.hpp.
 #include "strata/prefill/gemm.hpp"
@@ -1761,6 +1762,38 @@ __global__ void f16_to_bf16_inplace_r9700_kernel(uint16_t* __restrict__ p, int64
 }
 #endif
 
+#ifdef STRATA_USE_HIP
+uint16_t* Gemm::padded_q8(const void* W_blocks, int64_t N, int64_t K) {
+    if (!strata::halo_replay::keep || side_scratch_ || !W_blocks) return nullptr;
+    constexpr int ggml_type = 8;
+    const int64_t ldw = K + 64;
+    uint16_t* cw = nullptr;
+    for (const auto& e : w16_)
+        if (e.p == W_blocks && e.type == ggml_type && e.n == N && e.k == K && e.stride == ldw) {
+            cw = e.d;
+            break;
+        }
+    const int64_t bytes = N * ldw * 2;
+    if (!cw && w16_used_ + bytes <= (6ll << 30)) {
+        size_t freeB = 0, totalB = 0;
+        if (cudaMemGetInfo(&freeB, &totalB) == cudaSuccess && freeB > size_t(bytes) + (20ull << 30) &&
+            cudaMalloc((void**)&cw, bytes) == cudaSuccess) {
+            if (strata::kernels::dequant_f16_ld(ggml_type, W_blocks, 0, N, K, ldw, cw, stream_)) {
+                w16_.push_back({W_blocks, ggml_type, N, K, cw, false, ldw});
+                w16_used_ += bytes;
+            } else {
+                (void)cudaFree(cw);
+                cw = nullptr;
+            }
+        } else {
+            (void)cudaGetLastError();
+            cw = nullptr;
+        }
+    }
+    return cw;
+}
+#endif
+
 void Gemm::native(const uint16_t* X, int ggml_type, const void* W_blocks, float* Y, int64_t T, int64_t N, int64_t K,
                   int64_t ldy, float beta, int64_t ldx, const uint16_t* X_bf16) {
 #ifdef STRATA_USE_HIP
@@ -1775,32 +1808,8 @@ void Gemm::native(const uint16_t* X, int ggml_type, const void* W_blocks, float*
     if (pad_on && pf_on && T >= pf_min_t && T >= (strata::halo_replay::narrow ? 1 : 64) && N >= 512 && K % 32 == 0 && N * (K + 64) <= scratch_elems_ &&
         strata_pf_padded_gemm_available()) {
         const int64_t ldw = K + 64;
-        // Only stable, resident Q8 weights may outlive this call. Store
-        // padded rows separately. A failed allocation falls back to scratch.
-        if (strata::halo_replay::keep && !side_scratch_ && ggml_type == 8) {
-            uint16_t* cw = nullptr;
-            for (const auto& e : w16_)
-                if (e.p == W_blocks && e.type == ggml_type && e.n == N && e.k == K && e.stride == ldw) {
-                    cw = e.d;
-                    break;
-                }
-            const int64_t bytes = N * ldw * 2;
-            if (!cw && w16_used_ + bytes <= (6ll << 30)) {
-                size_t freeB = 0, totalB = 0;
-                if (cudaMemGetInfo(&freeB, &totalB) == cudaSuccess && freeB > size_t(bytes) + (20ull << 30) &&
-                    cudaMalloc((void**)&cw, bytes) == cudaSuccess) {
-                    if (strata::kernels::dequant_f16_ld(ggml_type, W_blocks, 0, N, K, ldw, cw, stream_)) {
-                        w16_.push_back({W_blocks, ggml_type, N, K, cw, false, ldw});
-                        w16_used_ += bytes;
-                    } else {
-                        (void)cudaFree(cw);
-                        cw = nullptr;
-                    }
-                } else {
-                    (void)cudaGetLastError();
-                    cw = nullptr;
-                }
-            }
+        if (ggml_type == 8) {
+            uint16_t* cw = padded_q8(W_blocks, N, K);
             if (cw && strata_pf_gemm_f16_ld(X, ldx > 0 ? ldx : K, cw, ldw, Y, T, N, K, ldy, beta, stream_)) return;
         }
         if (strata::kernels::dequant_f16_ld(ggml_type, W_blocks, 0, N, K, ldw, scratch_, stream_) &&

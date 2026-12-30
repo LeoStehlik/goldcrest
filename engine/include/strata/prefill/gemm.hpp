@@ -56,6 +56,7 @@ public:
     static int halo_down_mode();
     Projection halo_down(const uint16_t* x, int64_t ld, const uint16_t* w, float* y,
                          int64_t t, int64_t n, int64_t k, std::string& err);
+    bool halo_single_panel(const uint16_t* x, const uint16_t* w, float* out, int t, uint16_t* flat);
     static int halo_inject_mode();
     Inject halo_inject(const uint16_t* x, int64_t ld, const uint16_t* w, float* y, float* ref,
                        int64_t t, std::string& err);
@@ -90,6 +91,11 @@ public:
     bool bf16_out(const uint16_t* X, const uint16_t* W, uint16_t* Y_bf16, int64_t T, int64_t N, int64_t K);
     bool native_bf16_out(const uint16_t* X_bf16, int ggml_type, const void* W_blocks, uint16_t* Y_bf16,
                          int64_t T, int64_t N, int64_t K);
+#if defined(STRATA_USE_HIP)
+    // An immutable padded copy is owned by this stream. On a miss without headroom the
+    // caller must use scratch instead. No extra storage for a tensor already in w16_.
+    uint16_t* padded_q8(const void* blocks, int64_t rows, int64_t cols);
+#endif
     bool w16_bf16_cached(const void* p1, const void* p2 = nullptr, const void* p3 = nullptr) const;
 
     /// HIP gfx103x (prompt_f16()): bf16() takes X as the FP16 image the prompt path's kernels write (set_act_f16),
@@ -126,9 +132,10 @@ public:
 
 private:
 #if defined(STRATA_HALO_Q4_BUILD)
-    unsigned gates_checked_ = 0, gates_skipped_ = 0;  // one bit per (T, N) shape
-    int down_check_ = 0;    // bit per verified shape, negative disables the entire down path
-    int inject_shape_ = 0;  // 0 unchecked, negative disabled, otherwise last verified (T, stride)
+  uint64_t panel_checked_[8]{}, panel_skipped_[8]{};
+  uint64_t gates_checked_[8]{}, gates_skipped_[8]{}; // one bit per (T, N) shape
+  int down_check_ = 0;                               // bit per verified shape, negative disables the entire down path
+  int inject_shape_ = 0;                             // 0 unchecked, negative disabled, otherwise last verified (T, stride)
 #endif
     void* handle_ = nullptr;
     void* stream_ = nullptr;
