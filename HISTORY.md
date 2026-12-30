@@ -4,6 +4,8 @@ On 29 December 2026 we moved development to [LeoStehlik/goldcrest](https://githu
 
 The source descends from [Niko Veit’s Strata](https://github.com/Niko1221/Strata). Skeptikal Strata focused on AMD Strix Halo. Goldcrest continues that work independently. We review upstream changes individually and test the ones we bring across on our hardware.
 
+On 30 December 2026 we released [Goldcrest 2026.12.5 for Qwen4](docs/QWEN4_GOLDCREST.md). It is the first binary release from this repository. The name changed. The version sequence continues.
+
 ## If you already run Skeptikal Strata
 
 Your existing installation can stay where it is. The move changes the project’s home. It leaves the model weights, executable names, service names, environment variables and published checksums alone. Earlier packages and their launchers still use `strata` and `STRATA_*`.

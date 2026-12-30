@@ -84,13 +84,18 @@ def cli(meta):
     else:
         p.add_argument("--ple", type=Path, required=True, help="separate BF16 engram GGUF")
         p.add_argument("--mtp", type=Path, required=True, help="native Qwen4 MTP directory")
-        if meta.get("revision") == "2026.12.4":
-            p.add_argument("--prefill-mode", choices=("parallel", "serial", "reference"), default="parallel",
-                           help="Qwen4 prefill. parallel uses the faster kernels and a second stream. "
+        wide = meta.get("revision") == "2026.12.5"
+        if wide or meta.get("revision") == "2026.12.4":
+            modes = ("parallel", "serial", "reference")
+            if wide:
+                modes = ("wide", *modes)
+            p.add_argument("--prefill-mode", choices=modes, default=modes[0],
+                           help=("Wide uses 32K batches, resident Q8_0 experts and FP16 activations on 128 GiB Halo. "
+                                 if wide else "") + "Parallel uses 4K batches and a second stream. "
                                 "serial runs the same kernels on one stream. reference uses the 2026.12.3 path.")
             p.add_argument("--verify-gates", action="store_true",
                            help="compare every eligible BF16 projection with rocBLAS (slower)")
-        if meta.get("revision") in ("2026.12.3", "2026.12.4"):
+        if meta.get("revision") in ("2026.12.3", "2026.12.4", "2026.12.5"):
             p.add_argument("--replay", choices=("padded", "cold", "off"), default="padded",
                            help="Qwen4 replay schedule. Use off for the R2 reuse policy.")
         p.add_argument("--hc-inject", choices=("exact", "library", "verify"),
@@ -109,7 +114,10 @@ def cli(meta):
                    help="HTTP: disable the one-token recovery and fallback close after early stops")
     p.add_argument("--port", type=int, default=8083)
     version = meta["upstream"] + ("-" + meta["revision"] if meta.get("revision") else "")
-    p.add_argument("--state-dir", type=Path, default=Path.home() / ".local/state/skeptikal-strata" / version)
+    default_state = Path.home() / ".local/state/skeptikal-strata" / version
+    if meta.get("revision") == "2026.12.5":
+        default_state = Path.home() / ".local/state/goldcrest" / meta["revision"]
+    p.add_argument("--state-dir", type=Path, default=default_state)
     p.add_argument("--exe", type=Path, help="explicit local rebuild instead of the release binary")
     mode = p.add_mutually_exclusive_group()
     mode.add_argument("--check", action="store_true", help="resolve and verify the command without loading weights or serving")
@@ -136,6 +144,19 @@ def agent_settings(cfg, a):
 def policy_settings(cfg, a):
     """The launcher clears inherited engine settings. Apply explicit options to this profile only."""
     mode = getattr(a, "prefill_mode", None)
+    if cfg["env"].get("STRATA_HALO_Q4_WIDE") == "1":
+        if mode == "wide":
+            if (a.verify_gates or a.hc_down is not None or a.hc_inject is not None or a.no_fused_router
+                    or a.replay != "padded" or a.persist_conversations):
+                raise SystemExit("Wide prefill uses its own arithmetic and padded replay. "
+                                 "Select --prefill-mode parallel for verification, overrides or persistence.")
+        else:
+            # Switch the full activation, layout, memory and queue policy together.
+            for key in ("STRATA_HALO_Q4_WIDE", "STRATA_HALO_Q4_RESIDENT", "STRATA_EVICT_VRAM_PAGE_CACHE",
+                        "STRATA_PLE_COMPACT", "STRATA_PLE_COPY_STREAM", "ROC_ACTIVE_WAIT_TIMEOUT", "ROC_CPU_WAIT_FOR_SIGNAL"):
+                cfg["env"].pop(key)
+            for key, value in (("--prefill", "4096"), ("--expert-cache", "auto"), ("--ple-io", "mmap")):
+                cfg["args"][cfg["args"].index(key) + 1] = value
     if mode:
         if mode == "reference" and a.verify_gates:
             raise SystemExit("--verify-gates needs parallel or serial prefill")
@@ -144,7 +165,7 @@ def policy_settings(cfg, a):
             cfg["env"]["STRATA_HALO_Q4_GATES"] = "0"
         elif a.verify_gates:
             cfg["env"]["STRATA_HALO_Q4_GATES"] = "2"
-        if mode != "parallel":
+        if mode not in ("wide", "parallel"):
             cfg["env"]["STRATA_HALO_Q4_SIDE_Z"] = "0"
             cfg["env"]["STRATA_HALO_Q4_SIDE_SHARED"] = "0"
     if getattr(a, "replay", None):
@@ -217,6 +238,7 @@ def check_qwen4_binary(exe, env):
     checks = [
         ("STRATA_HALO_Q4_EXPERT_WMMA", b"STRATA_HALO_Q4_EXPERT_WMMA", "Q8 expert tiles", "--prefill-mode reference"),
         ("STRATA_HALO_Q4_GATES", b"STRATA_HALO_Q4_GATES", "BF16 projections", "--prefill-mode reference"),
+        ("STRATA_HALO_Q4_WIDE", b"Goldcrest: gfx1151 resident prefill", "wide prefill", "--prefill-mode parallel"),
         ("STRATA_HALO_Q4_SIDE_Z", b"STRATA_HALO_Q4_SIDE_Z", "parallel Z projection", "--prefill-mode serial"),
         ("STRATA_HALO_Q4_SIDE_SHARED", b"STRATA_HALO_Q4_SIDE_SHARED", "parallel shared expert", "--prefill-mode serial"),
         ("STRATA_HALO_Q4_INJECT_EXACT", b"STRATA_HALO_Q4_INJECT_EXACT", "exact HC injection", "--hc-inject library"),
@@ -303,6 +325,8 @@ def main():
         pins.update({"--draft": "dflash2", "--loop-passes": "2", "--draft-conf": "0.35",
                      "--draft-model": str(paths["draft"])})
     else:
+        if cfg["env"].get("STRATA_HALO_Q4_WIDE") == "1":
+            pins.update({"--prefill": "32768", "--expert-cache": "10240", "--ple-io": "ram"})
         pins.update({"--mtp": str(paths["mtp"]), "--ple-gguf": str(paths["ple"]), "--loop-passes": None})
         pins.update({"--spec-min-p": "0.5", "--prompt-cache": "6",
                      "--conversation-cache-mib": flag(cfg["args"], "--conversation-cache-mib"),

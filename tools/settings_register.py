@@ -370,7 +370,10 @@ def scan_engine():
                     backend, kind, dstate = "cuda", "int", None
                     dflt = "0" if name == "STRATA_GREEN_PREFILL_SMS" else "512"
                 # These sites are compiled only in the gfx1151 Qwen4 HIP target.
-                if name in ("STRATA_HALO_Q4_EXPERT_WMMA", "STRATA_HALO_Q4_SIDE_Z", "STRATA_HALO_Q4_SIDE_SHARED"):
+                if name == "STRATA_HALO_Q4_UPMIX":
+                    backend, kind, dstate, dflt = "hip", "flag", "on", "1"
+                if name in ("STRATA_HALO_Q4_EXPERT_WMMA", "STRATA_HALO_Q4_SIDE_Z", "STRATA_HALO_Q4_SIDE_SHARED",
+                            "STRATA_HALO_Q4_RESIDENT", "STRATA_HALO_Q4_WIDE"):
                     backend, kind, dstate, dflt = "hip", "flag", "off", "0"
                 reads[name].append({
                     "file": rel, "line": i + 1,

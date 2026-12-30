@@ -4,6 +4,8 @@ Goldcrest is the independent successor to Skeptikal Strata for Linux on AMD Stri
 
 Changes to the project name leave historical commands, file names, environment variables, service names, test evidence and download URLs intact. Cite the tested tag, hardware and model for any result. Keep the upstream notices and the references in [CITATION.cff](CITATION.cff).
 
+For [Goldcrest Qwen4 2026.12.5](docs/QWEN4_GOLDCREST.md), use the `qwen4-wide` build target and `tools/tiercel/package-goldcrest.sh`. Run `python3 -ISB tools/tiercel/qwen4_goldcrest.py --package DIR` against the unpacked archive. Keep the 4K fallback, score differences and measured 32K timings visible.
+
 For [Qwen4 2026.12.4](docs/QWEN4_PREFILL.md), use the `qwen4-prefill` build target and `tools/tiercel/package-prefill.sh`. Run `python3 -ISB tools/tiercel/qwen4_prefill.py --package DIR` against the extracted release. Keep ordered replay enabled when comparing the three prefill modes.
 
 For [Qwen4 2026.12.3](docs/QWEN4_ORDER.md), use the qwen4-order build target, verify with `python3 -ISB tools/tiercel/qwen4_preview.py` and package with `bash tools/tiercel/package-order.sh build-order/out/strata NEW_OUTPUT_DIR`. The R2.2 release remains available.

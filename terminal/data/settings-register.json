@@ -18555,6 +18555,34 @@
    "retired_in": ""
   },
   {
+   "name": "STRATA_HALO_Q4_RESIDENT",
+   "backends": [
+    "hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/prefill/prefill.cpp",
+     "line": 10020,
+     "backend": "hip",
+     "fn": "halo_q4_env"
+    }
+   ],
+   "parse": "flag",
+   "default_state": "off",
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [],
+   "status": "opt-in",
+   "owner": "gpu-strixhalo-q4",
+   "note": "Keep Q8_0 experts in the resident compute layout on Strix Halo. Used by the 32K profile.",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
    "name": "STRATA_HALO_Q4_ROUTE_PLAN",
    "backends": [
     "hip"
@@ -18910,6 +18938,62 @@
    "status": "opt-in",
    "owner": "gpu-strixhalo-q4",
    "note": "Sub-switch of STRATA_HALO_Q4=1 (only read on a Strix Halo with the master switch on; strata-q4-lite), fast form: candidate super-block size of the two-pass scorer (tuning).",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
+   "name": "STRATA_HALO_Q4_UPMIX",
+   "backends": [
+    "hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/prefill/kernels.cu",
+     "line": 5857,
+     "backend": "hip",
+     "fn": "halo_q4_env_part"
+    }
+   ],
+   "parse": "flag",
+   "default_state": "on",
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [],
+   "status": "opt-out",
+   "owner": "gpu-strixhalo-q4",
+   "note": "Combine the BF16 projection with residual mixing where supported. The parent Qwen4 Halo profile must also be active.",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
+   "name": "STRATA_HALO_Q4_WIDE",
+   "backends": [
+    "hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/include/strata/core/halo_wide.hpp",
+     "line": 20,
+     "backend": "hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "flag",
+   "default_state": "off",
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [],
+   "status": "opt-in",
+   "owner": "gpu-strixhalo-q4",
+   "note": "Select the 32K Qwen4 profile on one gfx1151. Requires resident Q8_0 experts, padded replay and RAM PLE.",
    "retire_after": "",
    "retired_in": ""
   },

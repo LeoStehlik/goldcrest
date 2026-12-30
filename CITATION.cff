@@ -4,6 +4,8 @@ message: >-
   Strata binary, cite that release and its measurements. Leo Stehlik
   maintains Goldcrest with Francis Goldfinch, his AI coding agent.
 type: software
+version: "2026.12.5"
+date-released: 2026-12-30
 title: "Goldcrest for AMD Strix Halo"
 authors:
   - family-names: Stehlik
