@@ -23,6 +23,25 @@ KEYS = tuple("STRATA_HALO_Q4_" + suffix for suffix in ("EXPERT_WMMA", "GATES", "
 
 
 class GoldcrestTests(unittest.TestCase):
+    def test_repeated_boundary_name_checks_each_cold_record(self):
+        report = module("q4_report", "qwen4_goldcrest.py")
+        cold = dict(name="edge4097-cold", n=4097, prompt="a" * 64, ids=[22],
+                    scores="b" * 64, lp="c" * 64, reuse=0)
+        warm = dict(cold, name="edge4097-warm", reuse=4096)
+        # A lookup by name alone would compare both returns with the second cold record.
+        rows = [dict(cold, scores="d" * 64), warm, cold, warm]
+        with self.assertRaisesRegex(ValueError, "scores mismatch"):
+            report.pairs(rows, 2, 2)
+        with self.assertRaisesRegex(ValueError, "missing preceding"):
+            report.pairs([warm, cold], 1, 1)
+        with self.assertRaisesRegex(ValueError, "duplicate cold"):
+            report.pairs([cold, cold, warm], 1, 1)
+        with self.assertRaisesRegex(ValueError, "unpaired cold"):
+            report.pairs([cold, warm, cold], 1, 1)
+        second = dict(cold, scores="f" * 64)
+        with patch("builtins.print"):
+            report.pairs([cold, warm, second, dict(warm, scores=second["scores"])], 2, 2)
+
     def manifest(self):
         return check.wide_manifest(HERE.parents[1], CONTROL)
 

@@ -1,16 +1,19 @@
 # Goldcrest 2026.12.5 for Qwen4 on AMD Strix Halo
 
-Qwen4 read **32,768 tokens in 9.16 seconds** on a Ryzen AI Max+ 395 with 128 GB. The previous binary took 16.50 seconds on the same input. That saves 7.34 seconds each time this particular prompt has to be read from scratch.
+**About 3,600 tok/s prefill on Strix Halo.** Qwen4 Q8_0 read 32,768 tokens in **9.16 seconds** on a Ryzen AI Max+ 395 with 128 GB. Upstream Strata v0.2.45 took 15.35 seconds in the earlier two-read test. We used the same token IDs, Q8_0 backbone and BF16 per-layer embeddings.
 
-[Get the Linux build](https://github.com/LeoStehlik/goldcrest/releases/tag/v2026.12.5) or [check the measurements](https://github.com/LeoStehlik/goldcrest/tree/v2026.12.5/docs/bench-results/2026-12-30-goldcrest-qwen4).
+[Get the Linux build](https://github.com/LeoStehlik/goldcrest/releases/tag/v2026.12.5) or [check the measurements](https://github.com/LeoStehlik/qwen-strix-halo/tree/7434b8f14240a95c4eb4761903b5e0065bd248d3/experiments/goldcrest-qwen4-2026-12-30).
 
 | Loaded worker | Mean prefill | Tokens/s | 32K reads |
 | --- | ---: | ---: | ---: |
-| Skeptikal Strata 2026.12.4 | 16.500 s | 1,985.9 | 6 |
 | Goldcrest 2026.12.5 | 9.160 s | 3,577.3 | 6 |
+| Strata v0.2.45, upstream on 29 December | 15.350 s | 2,134.7 | 2 |
+| Skeptikal Strata 2026.12.4, our previous build | 16.500 s | 1,985.9 | 6 |
 | Gufo 0.45.0 | 9.334 s | 3,510.6 | 6 |
 
-The model was loaded, the input token IDs were identical and no prompt tokens were reused. Two launches per worker, three reads per launch, first read included. Each engine reports its own prefill time. A chat application also spends time on routing, generation and tools. Cached follow-ups can avoid most of this work.
+Each engine reported zero reused prompt tokens. For the six-read tests we used two launches and three reads per launch, including the first at 32K. Each engine reports its own prefill time. A chat application also spends time on routing, generation and tools. Cached follow-ups can avoid most of this work.
+
+The speed work also improved the accuracy of our expert calculations. Relative RMS error against a scalar FP64 reference fell from 1.223% on our old INT8 path to 0.052% on the FP16 path, across 2,812 sampled rows. We did not measure upstream’s expert error or a change in reasoning quality.
 
 ## What changed
 

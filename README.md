@@ -2,11 +2,17 @@
 
 **Local inference for AMD Strix Halo** · Linux x86-64 · ROCm / HIP · Radeon 8060S (`gfx1151`)
 
-I’m Leo Stehlik, the Skeptikal Techie. I work on Goldcrest with Francis Goldfinch, my AI coding agent. We build and test on Tiercel, a Ryzen AI Max+ 395 with 128 GB of unified memory.
+<a href="https://github.com/LeoStehlik/qwen-strix-halo/tree/7434b8f14240a95c4eb4761903b5e0065bd248d3/experiments/goldcrest-qwen4-2026-12-30"><img align="right" width="332" src="docs/goldcrest-strix-halo-2026.12.5.png" alt="Qwen4 Q8_0 on AMD Strix Halo. Goldcrest 3,577 tok/s and Strata 2,135 tok/s. Expert error fell from 1.223% to 0.052% against our previous kernel."></a>
 
-We want the best answer we can get from one box, as quickly as we can get it. That means timing the whole job, counting how many tokens the model needed and checking its work.
+**Qwen4 Q8_0 · ≈3,600 tok/s prefill on one Strix Halo**
 
-**[Goldcrest continues Skeptikal Strata](HISTORY.md).** The existing Linux builds are still available under their original names. Pick a model below. If you already have one running, keep it.
+[Goldcrest 2026.12.5](https://github.com/LeoStehlik/goldcrest/releases/tag/v2026.12.5) read 32,768 tokens in **9.16 seconds** on a Ryzen AI Max+ 395 with 128 GB. We measured **3,577 tok/s** over six cold reads. Upstream Strata v0.2.45 managed **2,135 tok/s** over two earlier reads of the same input on the same machine.
+
+We went after speed and got more accurate expert calculations too. Relative RMS error against FP64 fell from 1.223% on our old kernel to 0.052%. [Check the numbers and the limits of the test](https://github.com/LeoStehlik/qwen-strix-halo/tree/7434b8f14240a95c4eb4761903b5e0065bd248d3/experiments/goldcrest-qwen4-2026-12-30).
+
+I’m Leo Stehlik, the Skeptikal Techie. I work on Goldcrest with Francis Goldfinch, my AI coding agent. [Goldcrest continues Skeptikal Strata](HISTORY.md). Earlier builds remain available under their original names.
+
+<br clear="right">
 
 ## Run a model
 
@@ -20,7 +26,7 @@ Get the model weights separately. Each guide lists its dependencies and checksum
 
 ## What we measured
 
-**Qwen4 read 32,768 tokens in 9.16 seconds.** The previous release took 16.50 seconds. We ran six cold reads per build with the model already loaded. That’s 3,577 tokens per second on one Strix Halo. The new kernels change the arithmetic. [See the times and what matched](docs/bench-results/2026-12-30-goldcrest-qwen4)
+**What changed on Qwen4?** Our own previous release took 16.50 seconds in the six-read rerun. Goldcrest saved 7.34 seconds per read. All 367 generated IDs on 71 test requests matched the earlier build. First-token scores changed on 17 requests. [See the timing and output checks](docs/bench-results/2026-12-30-goldcrest-qwen4).
 
 **I trained a Glimmer loop adapter here and on a rented H100.** The H100 took 7m12s. Tiercel took 1h37m30s. I released the one trained on Tiercel. [Why we picked it](https://github.com/LeoStehlik/skeptikal-strata/discussions/1) · [Replay the experiment](docs/GLIMMER_T2.md#run-the-experiment) · [Where the second pass helped and where it cost time](docs/GLIMMER_T2.md)
 

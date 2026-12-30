@@ -60,14 +60,26 @@ def throughput(records):
 
 
 def pairs(rows, count, reused):
-    by_name = {r["name"]: r for r in rows}
-    visits = [r for r in rows if r["name"].endswith("-warm")]
+    # Different boundary passes can repeat a case name. Consume each cold
+    # record exactly once instead of looking up the last occurrence in the file.
+    pending = {}
+    visits = []
+    for r in rows:
+        name = r["name"]
+        if name.endswith("-cold"):
+            key = name[:-5]
+            check(key not in pending, f"{key}: duplicate cold request before return")
+            pending[key] = r
+        elif name.endswith("-warm"):
+            key = name[:-5]
+            check(key in pending, f"{key}: missing preceding cold request")
+            cold = pending.pop(key)
+            check(cold["reuse"] == 0 and 0 <= r["reuse"] < r["n"], "bad replay lengths")
+            equal(r, cold, ("n", "prompt", "ids", "scores", "lp"))
+            check(sha(r["scores"]) and sha(r["lp"]), "missing replay output")
+            visits.append(r)
+    check(not pending, "unpaired cold request")
     check(len(visits) == count and sum(r["reuse"] > 0 for r in visits) == reused, "replay count")
-    for r in visits:
-        cold = by_name[r["name"][:-4] + "cold"]
-        check(cold["reuse"] == 0 and 0 <= r["reuse"] < r["n"], "bad replay lengths")
-        equal(r, cold, ("n", "prompt", "ids", "scores", "lp"))
-        check(sha(r["scores"]) and sha(r["lp"]), "missing replay output")
     print(f"{count} cold/replay pairs matched, {reused} with actual reuse, {sum(r['reuse'] for r in visits)} tokens reused")
 
 
