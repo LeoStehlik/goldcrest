@@ -1,6 +1,6 @@
 # Skeptikal Strata v0.2.34 · Qwen4 and Flash-Next R2.2 · Linux HIP on AMD Strix Halo
 
-The current [Qwen4 2026.12.4 guide](https://github.com/LeoStehlik/skeptikal-strata/blob/v2026.12.4/docs/QWEN4_PREFILL.md) uses the runtime and weight preparation below. The R2.2 downloads here remain available for reproducing earlier measurements.
+The [Goldcrest 2026.12.6 guide](https://github.com/LeoStehlik/goldcrest/blob/v2026.12.6/docs/QWEN4_DECODE.md) also uses the preparation instructions below. The earlier [Qwen4 2026.12.4 guide](https://github.com/LeoStehlik/skeptikal-strata/blob/v2026.12.4/docs/QWEN4_PREFILL.md) uses the runtime and weight preparation below. The R2.2 downloads here remain available for reproducing earlier measurements.
 
 **[Download Qwen R2.2](https://github.com/LeoStehlik/skeptikal-strata/releases/tag/skeptikal-techie-v0.2.34-gfx1151-r2.2) · [Maintenance notes](STRIX_MAINTENANCE.md) · [Test results](https://github.com/LeoStehlik/skeptikal-strata/tree/skeptikal-techie-v0.2.34-gfx1151-r2.2/docs/bench-results/2026-12-26-strix-api)**
 

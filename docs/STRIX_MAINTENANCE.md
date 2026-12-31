@@ -1,4 +1,8 @@
-# Qwen R2.2 and Muse Glimmer R5.3
+# Maintaining Goldcrest and the earlier Strix Halo builds
+
+For [Goldcrest Qwen4 2026.12.6](https://github.com/LeoStehlik/goldcrest/blob/v2026.12.6/docs/QWEN4_DECODE.md), build with the `qwen4-decode` target. Check the archive with `python3 -ISB tools/tiercel/qwen4_decode.py --package .` and `python3 -IB tools/tiercel/maintenance_check.py --package --queue`. Both draft profiles use the same binary. Use `--dflash2 PACK` only with the wide profile. Leave it out for the original MTP mode.
+
+For [Goldcrest Qwen4 2026.12.5](QWEN4_GOLDCREST.md), use the `qwen4-wide` build target and the packaging script from that tag.
 
 For [Qwen4 2026.12.4](QWEN4_PREFILL.md), use the `qwen4-prefill` build target and `tools/tiercel/package-prefill.sh`. Run `python3 -ISB tools/tiercel/qwen4_prefill.py --package DIR` against the extracted release. Keep ordered replay enabled when comparing the three prefill modes.
 

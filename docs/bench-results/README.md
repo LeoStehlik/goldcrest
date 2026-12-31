@@ -4,7 +4,7 @@ Raw results and short reports from measurement runs, one folder per run, named b
 the Strata version, hardware and method of its own day, and none is a statement about a later release. Current numbers are in the
 [docs](../README.md) and the [README](../../README.md); how to measure is in [BENCHMARK_PROTOCOL.md](../BENCHMARK_PROTOCOL.md).
 
-This page is built by `python tools/bench_results_index.py` (`--check` fails when a folder is missing from it). 196 folders and 3 loose files, 3031 files in all.
+This page is built by `python tools/bench_results_index.py` (`--check` fails when a folder is missing from it). 198 folders and 3 loose files, 3046 files in all.
 
 
 ## 2026-09
@@ -222,6 +222,8 @@ This page is built by `python tools/bench_results_index.py` (`--check` fails whe
 | [2026-12-27-qwen-first-read](2026-12-27-qwen-first-read/) | Qwen4 can change its answer before the first restore | 4 |
 | [2026-12-28-qwen4-order](2026-12-28-qwen4-order/) | Qwen4 prompt order on gfx1151 | 11 |
 | [2026-12-29-qwen4-prefill](2026-12-29-qwen4-prefill/) | Qwen4 Q8_0 cold prefill and replay on gfx1151 | 3 |
+| [2026-12-30-goldcrest-qwen4](2026-12-30-goldcrest-qwen4/) | Reading 32,768 tokens in 9.16 seconds | 6 |
+| [2026-12-31-goldcrest-release](2026-12-31-goldcrest-release/) | Goldcrest Qwen4 2026.12.6 · Six-prompt decode and answer checks | 9 |
 
 ## Loose files
 

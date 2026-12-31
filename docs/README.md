@@ -2,7 +2,8 @@
 
 Start with the [Linux model downloads](../README.md#run-a-model). Each link leads to the tested build and the guide for that model.
 
-- [Qwen4 Q8_0 and BF16 PLE](QWEN4_PREFILL.md)
+- [Qwen4 Q8_0 and BF16 PLE with MTP or DFlash2](QWEN4_DECODE.md)
+- [Earlier Qwen4 prefill results](QWEN4_GOLDCREST.md) and [4K profiles](QWEN4_PREFILL.md)
 - [Qwen3.8 Flash-Next two-pass](SKEPTIKAL_TECHIE.md#flash-next-t2)
 - [Muse Glimmer 1.5 single-pass and two-pass](GLIMMER_ORDER.md)
 - [Source history and previous releases](../HISTORY.md)
