@@ -9304,7 +9304,14 @@ void native_expert_grouped(const NativeExpertLayout& L, const unsigned long long
         const size_t sh = (size_t) LDS_NT * (size_t) (L.n_embd / 32) * sizeof(block_q8_1);
 #define STRATA_GU_FUSED_PDL(T) launch_pdl(native_gu_fused_kernel<T>, gl, dim3(256), sh, s, grp_ptr, grp_start, n_groups, ent_tok, X, L, hq, (const int32_t*) nullptr)
 #define STRATA_GU_FUSED_PDL_512(T) launch_pdl(native_gu_fused_kernel<T, 512>, gl, dim3(512), sh, s, grp_ptr, grp_start, n_groups, ent_tok, X, L, hq, (const int32_t*) nullptr)
-        const bool nt512 = gu_nt512() && L.n_embd == 2048 && (L.gu_type == 8 || (L.gu_type >= 10 && L.gu_type <= 13)
+        // A larger gate/up block preserves the existing accumulation.
+        // Leave the down projection's independent reduction tree alone.
+        bool wide_gate = gu_nt512();
+#if defined(__HIPCC__) && !defined(STRATA_HIP_GFX906)
+        static const bool active = strata::core::halo_q4_env("GOLDCREST_Q4_DECODE");
+        if (active && L.gu_type == 8 && L.n_ff == 512 && strata::core::halo_q4_fast()) wide_gate = true;
+#endif
+        const bool nt512 = wide_gate && L.n_embd == 2048 && (L.gu_type == 8 || (L.gu_type >= 10 && L.gu_type <= 13)
 #ifdef STRATA_Q6K_EXPERTS
                                                                 || L.gu_type == 14
 #endif
