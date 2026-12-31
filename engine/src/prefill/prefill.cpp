@@ -6566,6 +6566,7 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
 #endif
 #endif
                 float* const mixed_out = need_mixed_f32 ? m.mixed : nullptr;
+#if defined(STRATA_HALO_Q8_PREFILL)
                 const uint16_t* xp = nullptr;
                 bool packbf = false;
                 // Only skip full-width materialisation in the resident Q8 layout.
@@ -6573,6 +6574,7 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                                   m.group_cap == 0 && !loop_on && !kva_state_only;
                 const bool lean_fp = wide && T >= 4089 && half == 1;
                 const bool lean_h = wide && T >= 4089;
+#endif
 
                 uint16_t* const mixed_h_out = need_mixed_h ? m.mixed_h : nullptr;
                 bool upmixed = false;
@@ -6605,8 +6607,9 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                                                    mixed_out, m.mixed_bf, m.mixed_h, T, m.cs);
                         } else
 #endif
-                            if (!use_r16 && wide && need_mixed_h && m.mixed_h && !m.f16_io && pf_pad() && T >= 2048 &&
-                                T <= 32768 && N == 2048 && !kva_state_only && !loop_on) {
+#if defined(STRATA_HALO_Q8_PREFILL)
+                        if (!use_r16 && wide && need_mixed_h && m.mixed_h && !m.f16_io && pf_pad() && T >= 2048 &&
+                            T <= 32768 && N == 2048 && !kva_state_only && !loop_on) {
                             if (!m.aux.xp && cudaMalloc((void**)&m.aux.xp, 32768 * 2048 * 2) != cudaSuccess) {
                                 err = "alloc xp";
                                 return false;
@@ -6620,6 +6623,7 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                                                  m.cs, m.aux.xp, carried ? m.bo : nullptr, carried, packbf);
                             xp = m.aux.xp;
                         } else
+#endif
                             upmixed = gr_upmix(m.lo16, (const uint16_t*)wu->data,
                                                use_r16 ? reinterpret_cast<const float*>(m.Rb16) : m.R, m.grs,
                                                (const float*)wn->data, mixed_out, m.mixed_bf, mixed_h_out, T, m.cs, use_r16);
@@ -6695,6 +6699,7 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
 
                 auto xproj = [&](Gemm& gm, const core::WeightRef* w, const uint16_t* X, float* Y, int64_t rows,
                                  const std::string& name, std::string& err, int64_t ldy, int64_t ldx, const uint16_t* xb) {
+#if defined(STRATA_HALO_Q8_PREFILL)
                     if (xp && X == m.mixed_h && w->native_data && w->native_type == 8 && w->ne0 == 2048 && !ldx && !ldy &&
                         rows == T && w->ne1 >= 512 && w->ne1 % 256 == 0 && w->ne1 * 2112 <= gm.scratch_elems() &&
                         gm.scratch()) {
@@ -6712,6 +6717,7 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                         err = "declined lean panel " + name;
                         return false;
                     }
+#endif
                     return native_proj(gm, w, X, Y, rows, name, err, ldy, ldx, xb);
                 };
 #if defined(STRATA_HAVE_DFLASH2)
