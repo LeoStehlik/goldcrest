@@ -6972,6 +6972,62 @@ __global__ void __launch_bounds__(256) native_gu_lds_kernel(const unsigned long 
     }
 }
 
+#if defined(__HIPCC__) && !defined(STRATA_HIP_GFX906) && defined(STRATA_HALO_Q4_BUILD)
+// Two output rows per Wave32. Four 8-value products for each lane,
+// followed by the same 8, 4, 2, 1 butterfly as the 16-lane release kernel.
+template<int NT, int ROWS>
+__global__ void __launch_bounds__(NT) halo_q8_register_down(
+        const unsigned long long* __restrict__ ptr, const int* __restrict__ starts,
+        const int* __restrict__ groups, const int* __restrict__ dest,
+        const block_q8_1* __restrict__ inputs, float* __restrict__ result, size_t offset) {
+    static_assert(sizeof(block_q8_0)==34 && sizeof(block_q8_1)==36);
+    constexpr int row_stride = NT / 16;
+    static_assert(2048 % (ROWS * row_stride) == 0);
+    const int g = blockIdx.y;
+    if (g >= *groups) return;
+    const int first = starts[g], last = starts[g+1];
+    if (first >= last) return;
+    const int lane = threadIdx.x & 15;
+    const int row = blockIdx.x * (ROWS * row_stride) + threadIdx.x / 16;
+    const int bl = lane >> 2, off = (lane & 3) * 8;
+    const auto* base = reinterpret_cast<const block_q8_0*>(reinterpret_cast<const unsigned char*>(ptr[g]) + offset);
+    unsigned int w0[ROWS][4],w1[ROWS][4];
+    float wd[ROWS][4];
+#pragma unroll
+    for(int r=0;r<ROWS;++r) {
+#pragma unroll
+        for(int k=0;k<4;++k) {
+            const block_q8_0& w=base[(row+r*row_stride)*16+bl+4*k];
+            w0[r][k]=get_int_b2(w.qs, off/4); w1[r][k]=get_int_b2(w.qs, off/4 + 1);
+            wd[r][k]=__half2float(w.d);
+        }
+    }
+    for(int j=first;j<last;++j) {
+        float s[ROWS] = {};
+#pragma unroll
+        for(int k=0;k<4;++k) {
+            const block_q8_1& x=inputs[j*16+bl+4*k];
+            const int* v=reinterpret_cast<const int*>(x.qs+off);
+            const float xs=__low2float(x.ds);
+#pragma unroll
+            for(int r=0;r<ROWS;++r) {
+                const int d=ggml_cuda_dp4a(w1[r][k],v[1],ggml_cuda_dp4a(w0[r][k],v[0],0));
+                s[r]=fmaf(wd[r][k]*xs,float(d),s[r]);
+            }
+        }
+        const int out=dest[j];
+#pragma unroll
+        for(int r=0;r<ROWS;++r) {
+            float v=s[r];
+#define HALO_ADD(X) v += __int_as_float(__builtin_amdgcn_update_dpp(0,__float_as_int(v),X,0xf,0xf,false))
+            HALO_ADD(0x168); HALO_ADD(0x164); HALO_ADD(0x162); HALO_ADD(0x161);
+#undef HALO_ADD
+            if (lane==0) result[size_t(out)*2048+row+r*row_stride]=v;
+        }
+    }
+}
+#endif
+
 // ---- 7 (down): the group's q8_1 h rows in LDS, the tokens inside the k loop, the R2 row pairs of mode 2 -
 // the same per-(row, entry) sums in the same order: bitwise the mode-2 output.
 template<int TD, int NT = 256, bool SKIP_HOT = false, bool NV16_SUB8 = false, bool HALO_SUB512 = false, int LNT = LDS_NT, bool R97_SUB8 = false, int MAX_CNT = 99999>
@@ -9743,7 +9799,22 @@ void native_expert_grouped(const NativeExpertLayout& L, const unsigned long long
 #endif
 #define STRATA_DOWN_LDS_PDL_S8(T) launch_pdl(native_down_lds_kernel<T, 256, false, false, false, LDS_NT, true>, gl, dim3(256), sh, s, grp_ptr, grp_start, n_groups, ent_dst, hq, L, out, (const int32_t*) nullptr)
         switch (L.d_type) {
-            case 8:  if (halo_sub512) STRATA_DOWN_LDS_PDL_H(8); else STRATA_DOWN_LDS_PDL(8); break;
+            case 8: {
+#if defined(__HIPCC__) && !defined(STRATA_HIP_GFX906) && defined(STRATA_HALO_Q4_BUILD)
+                // Only replace the grouped Q8_0 path with the same 16-lane reduction.
+                static const bool short_down = strata::core::halo_q4_env("GOLDCREST_EXPERT_DOWN");
+                if (short_down && halo_sub512 && L.n_embd == 2048 && L.n_ff == 512 &&
+                    L.d_row == 544 && (L.down_off & 1) == 0 && L.tail_off == 0 &&
+                    L.had_block == 0 && cap_entries <= 64 && strata::core::halo_q4_fast()) {
+                    const dim3 grid(256, (unsigned) cap_groups);
+                    halo_q8_register_down<64, 2><<<grid, 64, 0, s>>>(
+                        grp_ptr, grp_start, n_groups, ent_dst, hq, out, L.down_off);
+                    break;
+                }
+#endif
+                if (halo_sub512) STRATA_DOWN_LDS_PDL_H(8); else STRATA_DOWN_LDS_PDL(8);
+                break;
+            }
             case 10: if (kqp_sub8) STRATA_DOWN_LDS_PDL_S8(10); else STRATA_DOWN_LDS_PDL(10); break;
             case 11: if (kqp_sub8) STRATA_DOWN_LDS_PDL_S8(11); else STRATA_DOWN_LDS_PDL(11); break;
             case 12: if (halo_sub512) STRATA_DOWN_LDS_PDL_H(12); else STRATA_DOWN_LDS_PDL(12); break;

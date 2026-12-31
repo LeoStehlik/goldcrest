@@ -1,3 +1,4 @@
+#include "strata/core/halo_q4.hpp"
 #include "strata/core/bw_dense_defaults.hpp"
 #include "strata/core/q4_opt.hpp"
 #include "strata/core/wide_lfuse_16.hpp"
@@ -378,12 +379,99 @@ __global__ void bf16_f32_mmvf_rows_kernel(const float* __restrict__ x, int64_t l
                     if (k < n_tok) y[(size_t) k * ldy + o0 + r] = acc[r][k];
 }
 
+#if defined(__HIPCC__) && !defined(STRATA_HIP_GFX906) && defined(STRATA_HALO_Q4_BUILD)
+// Decode-only fixed input shape. The same 256 owners see four BF16 pairs
+// apiece, in release order. Materialise just the eight active wave sums.
+template<int T, int Rows>
+__global__ void __launch_bounds__(256) halo_bf16_short(
+        const float* __restrict__ x, int64_t ldx, const uint16_t* __restrict__ w,
+        float* __restrict__ y, int64_t ldy, int n_out,
+        const uint16_t* w_aux, float* y_aux, int64_t ldy_aux) {
+    constexpr int M = Rows * T;
+    constexpr int P = s26ts::pow2_ceil(M);
+    static_assert(T > 0 && M <= 32);
+    const int tid = threadIdx.x, lane = tid & 31;
+    const int o = blockIdx.x * Rows;
+    const bool aux = o >= n_out;
+    const auto* wp = reinterpret_cast<const uint32_t*>(aux ? w_aux : w + size_t(o) * 2048);
+    __shared__ float part[M][8];
+    float sum[P] = {};
+#pragma unroll
+    for (int b = 0; b < 4; ++b) {
+        const int p = b * 256 + tid;
+        float2 in[T];
+#pragma unroll
+        for (int j = 0; j < T; ++j)
+            in[j] = reinterpret_cast<const float2*>(x + size_t(j) * ldx)[p];
+#pragma unroll
+        for (int r = 0; r < Rows; ++r) {
+            if (r > 0 && aux) break;
+            const uint32_t u = wp[r * 1024 + p];
+            const float lo = __uint_as_float(u << 16);
+            const float hi = __uint_as_float(u & 0xffff0000u);
+#pragma unroll
+            for (int j = 0; j < T; ++j) {
+                float& s = sum[r*T+j];
+                s = __fmaf_rn(lo, in[j].x, s);
+                s = __fmaf_rn(hi, in[j].y, s);
+            }
+        }
+    }
+    const int i = s26ts::tsum_token<P>(lane);
+    const bool owner = lane == s26ts::tsum_lane<P>(i) && i < M;
+    const float h = s26ts::tsum<P>(sum, lane);
+    if (owner) part[i][tid >> 5] = h;
+    __syncthreads();
+    if (tid >= 32) return;
+#pragma unroll
+    for (int j = 0; j < P; ++j)
+        sum[j] = j < M && lane < 8 ? part[j][lane] : 0.0f;
+    const float z = s26ts::tsum<P>(sum, lane);
+    if (owner) {
+        if (!aux) y[size_t(i % T) * ldy + o + i / T] = z;
+        else if (i < T) y_aux[size_t(i) * ldy_aux] = z;
+    }
+}
+
+template<int R>
+void halo_bf16_launch(const float* x, int64_t ldx, const uint16_t* w, float* y,
+        int64_t ldy, int n_out, int n_tok, cudaStream_t st,
+        const uint16_t* w_aux, float* y_aux, int64_t ldy_aux) {
+    const unsigned grid = n_out / R + int(w_aux != nullptr);
+#define GC_SHORT(T) case T: halo_bf16_short<T, R><<<grid,256,0,st>>>(x,ldx,w,y,ldy,n_out,w_aux,y_aux,ldy_aux); break
+    switch (n_tok) {
+        GC_SHORT(1); GC_SHORT(2); GC_SHORT(3); GC_SHORT(4);
+        GC_SHORT(5); GC_SHORT(6); GC_SHORT(7); GC_SHORT(8);
+    }
+#undef GC_SHORT
+}
+#endif
+
 template <int B>
 void launch_rows(const float* x, int64_t ldx, const uint16_t* w, float* y, int64_t ldy, int n_in, int n_out, int n_tok,
                  cudaStream_t st, const uint16_t* w_aux = nullptr, float* y_aux = nullptr, int64_t ldy_aux = 0) {
     constexpr int RPB = 4;
     const unsigned nb = (unsigned) ((n_out + RPB - 1) / RPB);
     static const bool ts = [] { const char* v = std::getenv("STRATA_TSUM"); return v && v[0] == '1'; }();
+#if defined(__HIPCC__) && !defined(STRATA_HIP_GFX906) && defined(STRATA_HALO_Q4_BUILD)
+    if constexpr (B == 256) {
+        static const bool short_rows = strata::core::halo_q4_env("GOLDCREST_ROWS");
+        if (short_rows && ts && n_in == 2048 && n_tok >= 2 && n_tok <= 8 &&
+            (ldx & 1) == 0 && (reinterpret_cast<uintptr_t>(x) & 7u) == 0 &&
+            ((n_out == 256 && w_aux && y_aux) ||
+             ((n_out == 128 || n_out == 512) && !w_aux)) &&
+            (reinterpret_cast<uintptr_t>(w) & 3u) == 0 &&
+            (reinterpret_cast<uintptr_t>(w_aux) & 3u) == 0 &&
+            strata::core::halo_q4_fast()) {
+            if (n_out == 256) {
+                halo_bf16_launch<4>(x, ldx, w, y, ldy, n_out, n_tok, st, w_aux, y_aux, ldy_aux);
+            } else {
+                halo_bf16_launch<1>(x, ldx, w, y, ldy, n_out, n_tok, st, w_aux, y_aux, ldy_aux);
+            }
+            return;
+        }
+    }
+#endif
     if (w_aux != nullptr) {   // S26 STRATA_LFUSE: + one aux row block
 #define S26_AUX(TSV) \
         if (n_tok <= 4) bf16_f32_mmvf_rows_kernel<B, 4, RPB, TSV, true><<<nb + 1, B, 0, st>>>(x, ldx, w, y, ldy, n_in, n_out, n_tok, w_aux, y_aux, ldy_aux); \
