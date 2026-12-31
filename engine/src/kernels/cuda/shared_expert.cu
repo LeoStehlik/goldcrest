@@ -54,6 +54,10 @@
 #include <stdexcept>
 
 namespace strata::kernels {
+#if defined(__HIPCC__) && !defined(STRATA_HIP_GFX906)
+bool halo_q80_shared_pair(const void* gate, const void* up, const void* xq, float* y0, float* y1,
+                          int ncols, void* stream);
+#endif
 namespace {
 
 constexpr int THREADS = 128;
@@ -1933,6 +1937,13 @@ void shared_expert_multi(int n_tok, const float* x, const uint16_t* x_bf16, cons
     const bool use_gu_il = (nw.q8_1_il != nullptr) && (n_tok >= 2) &&
                            (native_mmvq_il_supported(nw.gate_type, n_tok, (int) n_ff) ||
                             native_mmvq_il_supported(nw.up_type, n_tok, (int) n_ff));
+#if defined(__HIPCC__) && !defined(STRATA_HIP_GFX906)
+    if (n_embd == 2048 && n_ff == 512 && nw.gate_type == 8 && nw.up_type == 8 &&
+        !native_q8_0_is_inplace(nw.gate_data) && !native_q8_0_is_inplace(nw.up_data) &&
+        halo_q80_shared_pair(nw.gate_data, nw.up_data, x_q8_1, gate, up, n_tok, stream)) {
+        // Both projections are ready for the usual SwiGLU and down path.
+    } else
+#endif
     if (use_gu_il) {
         native_q8_1_interleave(x_q8_1, nw.q8_1_il, (int) n_embd, n_tok, stream);
         native_mmvq_il(nw.gate_type, nw.gate_data, x_q8_1, nw.q8_1_il, gate, (int) n_embd, (int) n_ff, n_tok, stream);

@@ -36,7 +36,7 @@ void gdn_tree_wy_norm(const float* state, const float* hbuf, int C, const float*
                       const float* beta, const float* z, const float* gamma, float eps,
                       float* y, int h_k, int h_v, int T, const int32_t* d_parent,
                       const uint32_t* d_anc_mask, void* stream, void* xq_q8_1 = nullptr,
-                      const int32_t* d_dfs_ops = nullptr);
+                      const int32_t* d_dfs_ops = nullptr, float* saved_delta = nullptr);
 
 /// Append inclusive tree-ancestor staging cell IDs `{pos0 + a : a in inc_mask[u]}` onto each node's
 /// top-K committed history selection, writing the updated per-node widths to `step_attn` (leaving `step_in` immutable).
@@ -54,6 +54,17 @@ void qsa_tree_remap_sel_ids(int32_t* sel, const int32_t* step_in, const int32_t*
 void qsa_tree_append_ancestors(int32_t* sel, const int32_t* step_in, int32_t* step_attn,
                                const uint32_t* d_anc_mask, int T, int64_t cap, void* stream);
 
+#if defined(STRATA_HALO_Q4_BUILD) && defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906)
+// Full, unsplit Qwen4 verifier. The single-row self-commit path remains separate.
+void halo_gdn_save(float* state, const float* h, const float* gate, const float* beta,
+                   const float* z, const float* gamma, float eps, float* y, int T, void* xq,
+                   float* saved_delta, void* stream);
+void halo_gdn_apply(float* state, int64_t state_stride, const float* qkv, const float* h,
+                    const float* gate, const float* saved_delta, int max_t, const int32_t* keep, void* stream);
+void halo_gdn_linear_state(float* state, int64_t state_stride, const float* h, const float* gate,
+                           const float* saved_delta, int max_t, const int32_t* keep, void* stream);
+#endif
+
 /// Batched GDN conv + state commit across all `n_layers` along accepted tree path in `d_tree_commit`:
 /// `d_tree_commit[0] = n_keep`, `d_tree_commit[1] = pos0`, `d_tree_commit[2..2+n_keep-1] = path[0..n_keep-1]`.
 void gdn_tree_commit_layers(float* state_base, int64_t state_layer_stride, int64_t conv_offset,
@@ -61,7 +72,7 @@ void gdn_tree_commit_layers(float* state_base, int64_t state_layer_stride, int64
                             const float* h_base, int64_t h_layer_stride,
                             const float* gate_base, const float* beta_base, int64_t gb_layer_stride,
                             int C, int h_k, int h_v, int n_layers, const int32_t* d_tree_commit,
-                            void* stream);
+                            void* stream, const float* saved_delta = nullptr);
 
 /// Per-layer descriptor for QSA tree KV cell compaction (supports FP16, INT8/FP8, Q4_0, Hybrid K8V4 + host mirror).
 struct QsaTreeKvLayers {

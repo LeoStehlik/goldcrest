@@ -9,6 +9,7 @@
 #include "strata/kernels/gfx_arch.hpp"
 #include "strata/core/rdna23_opt.hpp"
 #include "strata/core/halo_q4.hpp"
+#include "s26_tsum.cuh"
 #include "strata/core/r9700_q4.hpp"
 #define GGML_COMMON_DECL_CUDA
 #define GGML_COMMON_IMPL_CUDA
@@ -38,6 +39,13 @@ bool rdna_q80_wmma_mmvq(const void* w, const void* xq, float* y, int n_in, int n
 bool rdna_q80_dpp_mmvq(const void* w, const void* xq, float* y, int n_in, int n_out, int ncols, void* stream);
 
 #if defined(__HIP_PLATFORM_AMD__) && !defined(STRATA_HIP_GFX906)
+// Only consulted while recording the optional graphs for prompt windows.
+static thread_local bool halo_read_original = false;
+bool set_halo_read_original(bool on) {
+    const bool old = halo_read_original;
+    halo_read_original = on;
+    return old;
+}
 namespace {
 
 struct Q81 {
@@ -359,14 +367,78 @@ __device__ __forceinline__ uint32_t ld32_a2(const void* p) {
     return *reinterpret_cast<const u32_a2_t*>(p);
 }
 
-// Strix Halo (gfx1151, STRATA_HALO_Q4=1 fast mode): Wave32 DPP Q8_0 x Q8_1 decode GEMV (8 rows/CTA, 0 LDS, 0 extra VRAM).
-// Replaces 248,320 separate 4-warp LDS CTAs on UD-Q8_K_XL lm_head with 31,040 single-wave-per-row CTAs.
+// Fold several output columns in parallel while preserving the original
+// low-bit-first DPP butterfly. After the first step, odd lanes retain the
+// sum for column 1 and even lanes the sum for column 0 of each pair.
+template <int P, int Offset = 1>
+__device__ __forceinline__ float halo_columns(float* r, int lane) {
+    if constexpr (P > 1) {
+        const bool hi = lane & Offset;
+#pragma unroll
+        for (int j = 0; j < P / 2; ++j) {
+            float a = r[2 * j], b = r[2 * j + 1];
+            r[j] = (hi ? b : a) + s26ts::xmov<Offset>(hi ? a : b);
+        }
+        return halo_columns<P / 2, Offset * 2>(r, lane);
+    } else if constexpr (Offset < 32) {
+        float v = r[0] + s26ts::xmov<Offset>(r[0]);
+        return halo_columns<1, Offset * 2>(&v, lane);
+    } else return r[0];
+}
+
+template <int T>
+__global__ void __launch_bounds__(32) halo_q80_columns_kernel(
+    const Q80* __restrict__ w, const Q81* __restrict__ x, float* __restrict__ y, int nb, int n) {
+    const int row = blockIdx.x, lane = threadIdx.x;
+    const int block = lane >> 2, offset = (lane & 3) * 8;
+    const Q80* wp = w + (size_t) row * nb;
+    constexpr int P = s26ts::pow2_ceil(T);
+    float r[P] = {};
+#pragma unroll 1
+    for (int k = 0; k < nb / 16; ++k) {
+        int2 qty[2];
+        float d[2];
+#pragma unroll
+        for (int part = 0; part < 2; ++part) {
+            const auto& g = wp[k * 16 + part * 8 + block];
+            __builtin_memcpy(&qty[part], g.qs + offset, 8);
+            d[part] = __half2float(g.d);
+        }
+#pragma unroll
+        for (int c = 0; c < T; ++c) {
+#pragma unroll
+            for (int part = 0; part < 2; ++part) {
+                const auto& q = x[c * nb + k * 16 + part * 8 + block];
+                const int* v = reinterpret_cast<const int*>(q.qs + offset);
+                int dz = dot4_s8(qty[part].x, v[0], 0);
+                dz = dot4_s8(qty[part].y, v[1], dz);
+                r[c] = fmaf(__low2float(q.ds) * d[part], (float) dz, r[c]);
+            }
+        }
+    }
+    const float v = halo_columns<P>(r, lane);
+    if (lane < T) y[lane * n + row] = v;
+}
+
+bool halo_q80_columns(const Q80* w, const Q81* x, float* y, int in, int out, int t, cudaStream_t s) {
+    static const bool on = strata::core::halo_q4_dflash2();
+    if (!on || !strata::core::halo_q4_fast() ||
+        !((in == 2048 && (out == 4096 || out == 8192 || out == 512)) ||
+          (out == 2048 && (in == 4096 || in == 512)))) return false;
+#define HALO_COLS(N) case N: halo_q80_columns_kernel<N><<<out, 32, 0, s>>>(w, x, y, in / 32, out); break
+    switch (t) {
+        HALO_COLS(1); HALO_COLS(2); HALO_COLS(3); HALO_COLS(4);
+        HALO_COLS(5); HALO_COLS(6); HALO_COLS(7); HALO_COLS(8);
+        default: return false;
+    }
+#undef HALO_COLS
+    return true;
+}
+
 template <int NC>
-__global__ void __launch_bounds__(256) rdna_q80_dpp_kernel(const Q80* __restrict__ w, const Q81* __restrict__ x,
-                                                           float* __restrict__ y, int n_in, int n_out) {
+__device__ __forceinline__ void q80_row(const Q80* __restrict__ w, const Q81* __restrict__ x,
+                                         float* __restrict__ y, int n_in, int n_out, int row) {
     const int lane = threadIdx.x & 31;
-    const int row = blockIdx.x * 8 + (threadIdx.x >> 5);
-    if (row >= n_out) return;
     const int nb = n_in / 32;
     const int b_lane = lane >> 2;      // 0..7 blocks processed in parallel per wave step
     const int q_off = (lane & 3) * 8;  // 8 int8s (2 int32 words) per lane within a 32-element block
@@ -396,6 +468,25 @@ __global__ void __launch_bounds__(256) rdna_q80_dpp_kernel(const Q80* __restrict
         const float v = wsum32(acc[c]);
         if (lane == 0) y[(size_t) c * n_out + row] = v;
     }
+}
+
+// Strix Halo (gfx1151, STRATA_HALO_Q4=1 fast mode): Wave32 DPP Q8_0 x Q8_1 decode GEMV (8 rows/CTA, 0 LDS, 0 extra VRAM).
+// Replaces 248,320 separate 4-warp LDS CTAs on UD-Q8_K_XL lm_head with 31,040 single-wave-per-row CTAs.
+template <int NC, int Threads = 256>
+__global__ void __launch_bounds__(Threads) rdna_q80_dpp_kernel(const Q80* __restrict__ w, const Q81* __restrict__ x,
+                                                           float* __restrict__ y, int n_in, int n_out) {
+    const int row = blockIdx.x * (Threads / 32) + (threadIdx.x >> 5);
+    if (row >= n_out) return;
+    q80_row<NC>(w, x, y, n_in, n_out, row);
+}
+
+// Keep the shared gate and up projections in one launch. Both halves
+// follow exactly the same dot products and reduction as one row above.
+template <int NC>
+__global__ void __launch_bounds__(32) halo_q80_pair_kernel(const Q80* w0, const Q80* w1,
+                                                            const Q81* x, float* y0, float* y1) {
+    const bool up = blockIdx.x >= 512;
+    q80_row<NC>(up ? w1 : w0, x, up ? y1 : y0, 2048, 512, blockIdx.x & 511);
 }
 
 bool arch_is_rdna3_or_4() {
@@ -518,6 +609,27 @@ bool rdna_q6k_mmvq2(const void* w, const void* xq, float* y, int n_in, int n_out
     return true;
 }
 
+bool halo_q80_shared_pair(const void* gate, const void* up, const void* xq, float* y0, float* y1,
+                          int ncols, void* stream) {
+    static const bool on = strata::core::halo_q4_dflash2();
+    if (!on || halo_read_original || ncols < 1 || ncols > 8 || !rdna_q6k_enabled() || !strata::core::halo_q4_fast()) return false;
+    const auto* w0 = static_cast<const Q80*>(gate);
+    const auto* w1 = static_cast<const Q80*>(up);
+    const auto* x = static_cast<const Q81*>(xq);
+    cudaStream_t s = (cudaStream_t) stream;
+    switch (ncols) {
+        case 1: halo_q80_pair_kernel<1><<<1024, 32, 0, s>>>(w0, w1, x, y0, y1); break;
+        case 2: halo_q80_pair_kernel<2><<<1024, 32, 0, s>>>(w0, w1, x, y0, y1); break;
+        case 3: halo_q80_pair_kernel<3><<<1024, 32, 0, s>>>(w0, w1, x, y0, y1); break;
+        case 4: halo_q80_pair_kernel<4><<<1024, 32, 0, s>>>(w0, w1, x, y0, y1); break;
+        case 5: halo_q80_pair_kernel<5><<<1024, 32, 0, s>>>(w0, w1, x, y0, y1); break;
+        case 6: halo_q80_pair_kernel<6><<<1024, 32, 0, s>>>(w0, w1, x, y0, y1); break;
+        case 7: halo_q80_pair_kernel<7><<<1024, 32, 0, s>>>(w0, w1, x, y0, y1); break;
+        case 8: halo_q80_pair_kernel<8><<<1024, 32, 0, s>>>(w0, w1, x, y0, y1); break;
+    }
+    return true;
+}
+
 bool rdna_q80_wmma_mmvq(const void* w, const void* xq, float* y, int n_in, int n_out, int ncols, void* stream) {
     if (!rdna_q6k_enabled()) return false;
     static const bool wmma_dec_off = [] {
@@ -528,6 +640,17 @@ bool rdna_q80_wmma_mmvq(const void* w, const void* xq, float* y, int n_in, int n
     if (ncols < 8 || ncols > 16 || (n_in % 32) != 0 || n_out < 64) return false;
     if (!arch_is_gfx11_wmma()) {
         return strata::kernels::hip_unsloth::hip_unsloth_wmma_q80_mmvq(w, xq, y, n_in, n_out, ncols, stream);
+    }
+    if (ncols == 8) {
+        if (!halo_read_original && strata::core::halo_q4_dflash2()) {
+            const auto* wb = static_cast<const Q80*>(w);
+            const auto* x = static_cast<const Q81*>(xq);
+            const auto s = (cudaStream_t) stream;
+            if (halo_q80_columns(wb, x, y, n_in, n_out, 8, s)) return true;
+            // Keep the same DPP order as the narrower verification windows.
+            rdna_q80_dpp_kernel<8><<<(n_out + 7) / 8, 256, 0, s>>>(wb, x, y, n_in, n_out);
+            return true;
+        }
     }
     const unsigned blocks = (unsigned) ((n_out + 63) / 64);
     rdna_q80_wmma_t8_kernel<<<blocks, 128, 0, (cudaStream_t) stream>>>(
@@ -541,6 +664,23 @@ bool rdna_q80_dpp_mmvq(const void* w, const void* xq, float* y, int n_in, int n_
     const auto* x = static_cast<const Q81*>(xq);
     const unsigned blocks = (unsigned) ((n_out + 7) / 8);
     cudaStream_t s = (cudaStream_t) stream;
+    if (!halo_read_original && halo_q80_columns(wb, x, y, n_in, n_out, ncols, s)) return true;
+    // Short projections have few workgroups at eight rows per block.
+    // Spread the same wave-per-row calculation across more compute units.
+    static const bool single = strata::core::halo_q4_dflash2();
+    if (single && ((n_in == 512 && n_out == 2048) || (n_in == 2048 && n_out == 512)) &&
+        strata::core::halo_q4_fast()) {
+        switch (ncols) {
+            case 1: rdna_q80_dpp_kernel<1, 32><<<n_out, 32, 0, s>>>(wb, x, y, n_in, n_out); break;
+            case 2: rdna_q80_dpp_kernel<2, 32><<<n_out, 32, 0, s>>>(wb, x, y, n_in, n_out); break;
+            case 3: rdna_q80_dpp_kernel<3, 32><<<n_out, 32, 0, s>>>(wb, x, y, n_in, n_out); break;
+            case 4: rdna_q80_dpp_kernel<4, 32><<<n_out, 32, 0, s>>>(wb, x, y, n_in, n_out); break;
+            case 5: rdna_q80_dpp_kernel<5, 32><<<n_out, 32, 0, s>>>(wb, x, y, n_in, n_out); break;
+            case 6: rdna_q80_dpp_kernel<6, 32><<<n_out, 32, 0, s>>>(wb, x, y, n_in, n_out); break;
+            case 7: rdna_q80_dpp_kernel<7, 32><<<n_out, 32, 0, s>>>(wb, x, y, n_in, n_out); break;
+        }
+        return true;
+    }
     switch (ncols) {
         case 1: rdna_q80_dpp_kernel<1><<<blocks, 256, 0, s>>>(wb, x, y, n_in, n_out); break;
         case 2: rdna_q80_dpp_kernel<2><<<blocks, 256, 0, s>>>(wb, x, y, n_in, n_out); break;

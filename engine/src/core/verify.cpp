@@ -211,6 +211,10 @@ bool window_taps(void* w, const std::vector<int>& layers, const float** tap_dev,
 }  // namespace strata::metal_engine
 #endif
 
+#if defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906)
+namespace strata::kernels { bool set_halo_read_original(bool on); }
+#endif
+
 namespace strata::core {
 namespace {
 
@@ -935,6 +939,9 @@ Verifier::~Verifier() {
 #ifdef STRATA_WITH_LOOP
     if (bypass_loaded_) select_loop_bypass(false);
 #endif
+#if defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906)
+    drop_prompt_graphs();
+#endif
     for (auto& row : exec_)
         for (auto& e : row)
             if (e) cudaGraphExecDestroy(e);
@@ -1218,6 +1225,11 @@ bool Verifier::enable_taps_ready_event(std::string& err) {
         err = "verify: taps_ready_event requires single-stage tapping verifier";
         return false;
     }
+#if defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906)
+    for (const auto& row : prompt_exec_)
+        for (auto e : row)
+            if (e) { err = "verify: taps_ready_event must be enabled before graph capture"; return false; }
+#endif
     for (const auto& row : exec_)
         for (cudaGraphExec_t e : row)
             if (e != nullptr) { err = "verify: taps_ready_event must be enabled before graph capture"; return false; }
@@ -1645,6 +1657,15 @@ bool Verifier::init(const WeightTable& wt, const ModelGeometry& g, SessionState&
         xil_ = b.take<uint8_t>(strata::kernels::native_q8_1_il_bytes(max_in, std::max(4, qcols)));   // 147-verify: 5-8 columns too
         qkv_L_ = b.take<float>(nG * T * C); h_L_ = b.take<float>(nG * T * C);
         gate_L_ = b.take<float>(nG * T * HV); beta_L_ = b.take<float>(nG * T * HV);
+        gdn_delta_L_ = nullptr;
+#if defined(STRATA_HALO_Q4_BUILD) && defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906)
+        // The DFS stores one FP32 correction per node and value column.
+        // Leave the original h/qkv buffers intact for non-tree windows.
+        if (strata::core::halo_q4_dflash2() &&
+            nG == 30 && C == 8192 && HV == 32 && ZV == 4096 && g.ssm_k_heads == 16 &&
+            T <= 8 && lb_ == 0 && le_ == g.n_layers)
+            gdn_delta_L_ = b.take<float>(nG * T * ZV);
+#endif
         z_ = b.take<float>(T * ZV);
         if (!head_union) y_ = b.take<float>(T * ZV);
         y_dummy_ = b.take<float>(T * ZV);
@@ -3312,11 +3333,18 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
                     gdn_tree_wy_norm(state, hb, (int) C, gate, beta, z_, (const float*) wnm->data, EPS, y_,
                                      (int) HK, (int) HV, te, d_tree_parent_, d_tree_anc_, cs,
                                      gdn_qfuse ? (void*) xq_ : nullptr,
-                                     d_tree_parent_ + kTreeCap);
+                                     d_tree_parent_ + kTreeCap,
+                                     gdn_delta_L_ ? gdn_delta_L_ + (size_t) gi * MT * ZV : nullptr);
                 } else
 #endif
                 {
                     ss.flush_gdn_deferred_layer(gi, cs);
+#if defined(STRATA_HALO_Q4_BUILD) && defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906)
+                    if (gdn_delta_L_ && !self_commit && !tree_rec_ && !split_) {
+                        halo_gdn_save(state, hb, gate, beta, z_, (const float*) wnm->data, EPS, y_, te,
+                                      gdn_qfuse ? (void*) xq_ : nullptr, gdn_delta_L_ + (size_t) gi * MT * ZV, cs);
+                    } else
+#endif
                     gdn_step_norm_multi(state, hb, (int) C, gate, beta, z_, (const float*) wnm->data, EPS, y_, (int) HK,
                                         (int) HV, te, self_commit ? one_ : nullptr, cs, tb, gdn_qfuse ? (void*) xq_ : nullptr);
                 }
@@ -5682,10 +5710,27 @@ std::string Verifier::profile_report() {
     return out;
 }
 
+#if defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906)
+size_t Verifier::drop_prompt_graphs() {
+    size_t count = 0;
+    for (int s = 0; s < 2; ++s) {
+        for (int t = 2; t <= 8; ++t) {
+            auto& e = prompt_exec_[s][t];
+            if (e) { (void) cudaGraphExecDestroy(e); e = nullptr; ++count; }
+            prompt_launched_[s][t] = false;
+        }
+    }
+    return count;
+}
+#endif
+
 void Verifier::invalidate_solo_graphs() {
     if (device_ < 0 || prelaunched_ != 0) return;
     const OnDevice on_dev(device_);
     if (cs_) (void) cudaStreamSynchronize(cs_);
+#if defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906)
+    drop_prompt_graphs();
+#endif
     for (int s = 0; s < 2; ++s) {
         for (int t = 0; t <= strata::kernels::kVerifyLongT; ++t) {
             for (cudaGraphExec_t* e : {&exec_[s][t], &exec_nr_[s][t]})
@@ -6015,6 +6060,13 @@ bool Verifier::capture_commit(std::string& err) {
                     norms_ok = need(LayerView(*wt_, l), "ssm_norm.weight", err) != nullptr;
                 }
             if (!norms_ok) ok = false;
+#if defined(STRATA_HALO_Q4_BUILD) && defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906)
+            else if (gdn_delta_L_ && !split_ && n_gdn == 30) {
+                halo_gdn_apply(ss.gdn_state, (int64_t) gdn_floats, qkv_L_, h_L_, gate_L_, gdn_delta_L_,
+                               (int) MT, commit_, cs_);
+                gdn_batched = true;
+            }
+#endif
             else if (n_gdn > 0)
                 gdn_batched = gdn_commit_layers(
                     ss.gdn_state + (size_t) (gdn_index - ss.gdn_ord0) * gdn_floats, (int64_t) gdn_floats,
@@ -6431,6 +6483,32 @@ static inline void metal_fold_nf(uint32_t nf_mask, uint32_t scan, int T, const i
     for (int t = 0; t < T && row_out < 0; ++t)
         if ((mask_out >> t) & 1u) row_out = t;
     if (row_out >= 0) pos_out = pos_b != nullptr ? pos_b[row_out] : pos0 + row_out;
+}
+#endif
+
+#if defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906)
+bool Verifier::run_reference_prompt(int T, const int32_t* tokens, int64_t pos0, PoolMultiFn pool, void* user,
+                                    int32_t* out, std::string& err) {
+    if (T < 2 || T > 8 || T > max_t_ || next_ || lb_ != 0 || prelaunched_ || has_active_tree() ||
+        head_sampling_ || !ar_live()) {
+        return run(T, tokens, pos0, pool, user, out, err);
+    }
+    // The usual resident launch takes care of both QSA lengths, including the
+    // cold-launch flag. Keep the two sets of graphs independent on every exit.
+    struct PromptGraph {
+        Verifier& v;
+        int t;
+        bool old;
+        void exchange() {
+            for (int s = 0; s < 2; ++s) {
+                std::swap(v.exec_[s][t], v.prompt_exec_[s][t]);
+                std::swap(v.launched_[s][t], v.prompt_launched_[s][t]);
+            }
+        }
+        PromptGraph(Verifier& owner, int width) : v(owner), t(width), old(kernels::set_halo_read_original(true)) { exchange(); }
+        ~PromptGraph() { exchange(); kernels::set_halo_read_original(old); }
+    } guard(*this, T);
+    return run(T, tokens, pos0, pool, user, out, err);
 }
 #endif
 
@@ -7135,6 +7213,9 @@ void Verifier::megakernel_off() {
     const bool was_bypass = bypass_loaded_;
     if (was_bypass) select_loop_bypass(false);
 #endif
+#if defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906)
+    drop_prompt_graphs();
+#endif
     for (auto& row : exec_)
         for (auto& e : row)
             if (e != nullptr) { (void) cudaGraphExecDestroy(e); e = nullptr; }
@@ -7430,7 +7511,8 @@ bool Verifier::capture_commit_tree(std::string& err) {
                 ss.gdn_state, (int64_t) gdn_floats,
                 (int64_t) g.ssm_state_size * g.ssm_v_heads * g.ssm_state_size,
                 qkv_L_, MT * C, h_L_, MT * C, gate_L_, beta_L_, MT * HV,
-                (int) C, (int) g.ssm_k_heads, (int) HV, (int) n_gdn, d_tree_commit_, cs_);
+                (int) C, (int) g.ssm_k_heads, (int) HV, (int) n_gdn, d_tree_commit_, cs_,
+                tree_seq_gdn_ ? nullptr : gdn_delta_L_);
         }
         if (n_qsa > 0) {
             QsaTreeKvLayers kvl{};
@@ -8679,6 +8761,9 @@ bool Verifier::drop_window_graphs(int& dropped, std::string& err) {
                 bank.launched[s][t] = bank.launched_nr[s][t] = false;
             }
     };
+#endif
+#if defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906)
+    dropped += drop_prompt_graphs();
 #endif
     for (int s = 0; s < 2; ++s)
         for (int t = 0; t <= strata::kernels::kVerifyLongT; ++t) {

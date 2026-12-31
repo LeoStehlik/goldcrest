@@ -8694,11 +8694,148 @@ __global__ void __launch_bounds__(512, 1) gr_up_q8_r97_kernel(GrContigR97 g, int
     }
 }
 
+#if defined(STRATA_HALO_Q4_BUILD)
+// On gfx1151 the small intermediate vector fits in each up workgroup.
+// Recreate it in shared memory from the down projection's partials. Only
+// workgroup zero publishes the per-token results. No other group reads
+// those stores. Keep the two 1024-column sums and the four streams in
+// their original order, including rounding before the last reduction.
+template <int T>
+__global__ void __launch_bounds__(512) halo_gr_mid_up(
+        GrContigR97 v, const float* __restrict__ part, const float* __restrict__ ssg) {
+    constexpr int P = s26ts::pow2_ceil(T);
+    __shared__ __align__(16) float lo[T][LR];
+    __shared__ float rs[T][HC], gate[T][HC][32];
+    const int t = threadIdx.x, lane = t & 31, warp = t >> 5, d0 = blockIdx.x * 32;
+    const auto& a = v.a0;
+    if (t < T * HC) {
+        float ss = 0.f;
+#pragma unroll
+        for (int j = 0; j < Q8_CPS; ++j) {
+            float s = 0.f;
+#pragma unroll
+            for (int w = 0; w < WARPS; ++w) s += ssg[(t * Q8_CPS + j) * WARPS + w];
+            ss += s;
+        }
+        const float r = rsqrtf(ss / (float) N + a.eps);
+        rs[t / HC][t % HC] = r;
+        if (blockIdx.x == 0) a.rs[t] = r;
+    }
+    __syncthreads();
+    auto down = [&](int k, int col) {
+        float sum = 0.f;
+#pragma unroll
+        for (int c = 0; c < HC; ++c) {
+            const float* row = part + (k * Q8_NKC + c * Q8_CPS) * PR + col;
+            sum = fmaf(rs[k][c], row[0] + row[PR], sum);
+        }
+        return sum;
+    };
+#pragma unroll
+    for (int base = 0; base < T; base += 2) {
+        const int k = base + (t >> 8), col = t & 255;
+        if (k < T) {
+            const float x = down(k, col) / (float) HC;
+            const float y = x / (1.0f + __expf(-x));
+            lo[k][col] = y;
+            if (blockIdx.x == 0) a.lo[k * LR + col] = y;
+        }
+    }
+    if (blockIdx.x == 0 && t < T * HC && v.has_inj)
+        a.inject_out[t] = down(t / HC, LR + t % HC);
+    __syncthreads();
+
+    float4 vec[T][2];
+#pragma unroll
+    for (int k = 0; k < T; ++k) {
+        vec[k][0] = *reinterpret_cast<const float4*>(&lo[k][4 * lane]);
+        vec[k][1] = *reinterpret_cast<const float4*>(&lo[k][4 * lane + 128]);
+    }
+    // Read a pair of rows per wave. Keep the original eight FMA steps,
+    // transposing the independent sums across the wave after the products.
+    struct Pack { uint32_t q; float d; };
+#pragma unroll 1
+    for (int j = 0; j < 8; j += 2) {
+        Pack pair[2][2];
+#pragma unroll
+        for (int b = 0; b < 2; ++b) {
+            const int row = warp + (j + b) * 16;
+            const int i = (row / 32) * N + d0 + row % 32;
+#pragma unroll
+            for (int h = 0; h < 2; ++h) {
+                const int col = 128 * h + 4 * lane;
+                const auto blk = a.q8_up + (i * 8 + (col >> 5)) * Q8B;
+                pair[b][h] = {gr_r97_ld32_u(blk + 2 + (col & 31)), q8_half(q8_ld16(blk))};
+            }
+        }
+#pragma unroll
+        for (int b = 0; b < 2; ++b) {
+            const int row = warp + (j + b) * 16;
+            float acc[P] = {};
+            float4 w[2];
+#pragma unroll
+            for (int h = 0; h < 2; ++h) w[h] = q8_four(pair[b][h].q, pair[b][h].d);
+#pragma unroll
+            for (int k = 0; k < T; ++k) {
+                float sum = 0.f;
+#pragma unroll
+                for (int h = 0; h < 2; ++h) {
+                    const float4 x = vec[k][h];
+                    sum = fmaf(w[h].x, x.x, sum); sum = fmaf(w[h].y, x.y, sum);
+                    sum = fmaf(w[h].z, x.z, sum); sum = fmaf(w[h].w, x.w, sum);
+                }
+                acc[k] = sum;
+            }
+            const int k = s26ts::tsum_token<P>(lane);
+            const float y = s26ts::tsum<P>(acc, lane);
+            if (k < T && lane == s26ts::tsum_lane<P>(k)) gate[k][row / 32][row % 32] = y;
+        }
+    }
+    __syncthreads();
+    if (warp >= T) return;
+    const float bo = a.apply ? a.bo_prev[warp * N + d0 + lane] : 0.f;
+    float sum = 0.f;
+#pragma unroll
+    for (int c = 0; c < HC; ++c) {
+        const int i = c * N + d0 + lane;
+        float rv = a.R[warp * D + i];
+        if (a.apply) {
+            rv = fmaf(bo, 2.0f * sigmoidf_(a.inj_prev[warp * HC + c] / (float) HC), rv);
+            a.R_out[warp * D + i] = rv;
+        }
+        float product = rv * a.w_norm[i] * rs[warp][c] * sigmoidf_(gate[warp][c][lane]);
+        // Match the rounded product in the original shared-memory handoff.
+        asm volatile("" : "+v"(product));
+        sum += product;
+    }
+    const float xi = sum / (float) HC;
+    a.mixed[warp * N + d0 + lane] = xi;
+    if (!v.want_q8) return;
+    float amax = fabsf(xi);
+#pragma unroll
+    for (int o = 16; o > 0; o >>= 1) amax = fmaxf(amax, __shfl_xor_sync(0xffffffffu, amax, o));
+    const float d = q8_1_finite(q81_div(amax, 127.0f));
+    GrQ81* y = reinterpret_cast<GrQ81*>(a.q8_mixed) + warp * (N / 32) + d0 / 32;
+    y->qs[lane] = q8_1_quant(xi, d, amax);
+    const float total = s26ts::tplain<16>(xi);
+    if (lane == 0) y->ds = q8_1_ds(d, total);
+}
+#endif
+
 template <int T>
 static void launch_gr_q8_r97_t(const GrContigR97& g, float* part, float* ssg_w, cudaStream_t st,
                                unsigned long long* stamp_buf, int stamp_i0) {
     if (stamp_buf) gpu_stamp(stamp_buf, stamp_i0, (void*) st);
     gr_down_q8_r97_kernel<T><<<dim3(LR / (WARPS * 2) + 1, Q8_NKC), THREADS, 0, st>>>(g, part, ssg_w);
+#if defined(STRATA_HALO_Q4_BUILD)
+    if constexpr (kR97GrGeom && T <= 8) {
+        static const bool fold = strata::core::halo_q4_dflash2();
+        if (fold && !stamp_buf && strata::core::halo_q4_fast()) {
+            halo_gr_mid_up<T><<<N / 32, 512, 0, st>>>(g, part, ssg_w);
+            return;
+        }
+    }
+#endif
     gr_mid_q8_r97_kernel<T><<<T, THREADS, 0, st>>>(g, part, ssg_w);
     if (stamp_buf) gpu_stamp(stamp_buf, stamp_i0 + 1, (void*) st);
     gr_up_q8_r97_kernel<T><<<N / 32, 512, 0, st>>>(g);

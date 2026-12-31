@@ -1,4 +1,8 @@
 #include "strata/core/halo_wide.hpp"
+#if defined(STRATA_HALO_Q4_BUILD) && defined(__HIPCC__) && !defined(STRATA_HIP_GFX906)
+#include "strata/core/halo_q4.hpp"
+#include "s26_tsum.cuh"
+#endif
 #include <string>
 // src/kernels/cuda/qsa_select.cu - see include/strata/kernels/qsa_select.hpp.
 #include "strata/core/emulate.hpp"
@@ -2579,6 +2583,83 @@ __global__ void __launch_bounds__(TK_T) block_topk_wide_kernel(const float* __re
 }
 
 
+#if defined(STRATA_HALO_Q4_BUILD) && defined(__HIPCC__) && !defined(STRATA_HIP_GFX906)
+// Indexer scores from FP32 pooled keys. Four neighboring values per lane,
+// the original high-bit-first reduction and the original head order.
+template <int T, int B>
+__global__ void __launch_bounds__(B) halo_index_kernel(const float4* __restrict__ pooled,
+    const float4* __restrict__ tail, const float4* __restrict__ query,
+    const int* __restrict__ steps, int max_blocks, float* __restrict__ output) {
+    static_assert(IDX_HEADS == 4 && IDX_DIM == 128 && R == 4);
+    constexpr int heads = IDX_HEADS;
+    constexpr int lanes = 32;
+    constexpr int warps = B / lanes;
+    const int lane = threadIdx.x & 31;
+    const int warp = threadIdx.x >> 5;
+    const int begin = blockIdx.x * warps + warp;
+    int high = 0;
+    int bid[T], bonus[T];
+#pragma unroll
+    for (int i = 0; i < T; ++i) {
+        const int* row = steps + i * kStepCount;
+        bid[i] = row[kStepNBid];
+        bonus[i] = row[kStepNKv] & 3;
+        high = max(high, bid[i]);
+    }
+    high = min(high, max_blocks - 1);
+    if (begin > high) return;
+    float4 qr[T][heads];
+#pragma unroll
+    for (int i = 0; i < T; ++i) {
+#pragma unroll
+        for (int h = 0; h < heads; ++h) qr[i][h] = query[(i * heads + h) * lanes + lane];
+    }
+    const int stride = gridDim.x * warps;
+#pragma unroll 1
+    for (int b = begin; b <= high; b += stride) {
+        const float4 key = pooled[b * lanes + lane];
+#pragma unroll
+        for (int i = 0; i < T; ++i) {
+            if (b > bid[i]) continue;
+            float4 k = key;
+            if (b == bid[i]) k = tail[lane];
+            float partial[4];
+#pragma unroll
+            for (int h = 0; h < heads; ++h) {
+                const float4 q = qr[i][h];
+                // LLVM contracts the reference gfx1151 multiply-adds
+                // differently on alternate heads. Preserve the rounded
+                // first product explicitly before each sequence of FMAs.
+                float d = (h & 1) ? k.y * q.y : k.x * q.x;
+                asm volatile("" : "+v"(d));
+                d = (h & 1) ? fmaf(k.x, q.x, d) : fmaf(k.y, q.y, d);
+                d = fmaf(k.z, q.z, d);
+                partial[h] = fmaf(k.w, q.w, d);
+            }
+            float d = s26ts::tsum<4>(partial, lane);
+            d = d > 0.0f ? d : 0.0f;
+            const float h1 = s26ts::xmov<8>(d);
+            const float h2 = s26ts::xmov<16>(d);
+            const float h3 = s26ts::xmov<8>(h2);
+            if (lane == 0) {
+                float score = d + h1 + h2 + h3;
+                if (b == bid[i] && bonus[i]) score += 1e9f;
+                output[i * max_blocks + b] = score;
+            }
+        }
+    }
+}
+
+template <int T>
+static void halo_index_launch(const float* pooled, const float* dead, const float* q_idx, const int32_t* steps,
+                              int max_blocks, float* scores, cudaStream_t stream) {
+    constexpr int threads = T >= 7 ? 128 : 256;
+    halo_index_kernel<T, threads><<<65536 / threads, threads, 0, stream>>>(
+        reinterpret_cast<const float4*>(pooled), reinterpret_cast<const float4*>(dead),
+        reinterpret_cast<const float4*>(q_idx), steps, max_blocks, scores);
+}
+#endif
+
 // Block scores with every key block read ONCE for all of a call's queries (block_scores_kernel's grid is
 // (max_blocks / 8) x nq: ~24,600 mostly-idle blocks per layer at a decode window, each key re-read per query).  A fixed
 // grid strides over the blocks; per (block, query) the same arithmetic in the same order as block_scores_kernel.
@@ -4173,6 +4254,30 @@ void qsa_block_scores(const ::strata::operations::SelectorOp& dispatch_policy, c
         std::fprintf(stderr, "qsa_block_scores: unsupported indexer geometry\n");
         std::exit(1);
     }
+#if defined(STRATA_HALO_Q4_BUILD) && defined(__HIPCC__) && !defined(STRATA_HIP_GFX906)
+    // Captured, non-paged Qwen4 decode. Retain the generic path for explicit
+    // row overrides and wide/prefill calls with a known active-block count.
+    static const bool halo_index = strata::core::halo_q4_dflash2();
+    if (halo_index && dispatch_policy.multi && !dispatch_policy.rows && active_blocks <= 0 && nq <= MQ &&
+        max_blocks > 0 && max_blocks <= 0x03ffffff && strata::core::halo_q4_fast()) {
+        switch (nq) {
+#define HALO_INDEX_CASE(T) \
+            case T: halo_index_launch<T>(pooled, dead, q_idx, steps, (int) max_blocks, scores, (cudaStream_t) stream); break
+            HALO_INDEX_CASE(1);
+            HALO_INDEX_CASE(2);
+            HALO_INDEX_CASE(3);
+            HALO_INDEX_CASE(4);
+            HALO_INDEX_CASE(5);
+            HALO_INDEX_CASE(6);
+            HALO_INDEX_CASE(7);
+            HALO_INDEX_CASE(8);
+#undef HALO_INDEX_CASE
+        }
+        const cudaError_t e = cudaGetLastError();
+        if (e != cudaSuccess) { std::fprintf(stderr, "qsa_block_scores halo: %s\n", cudaGetErrorString(e)); std::exit(1); }
+        return;
+    }
+#endif
 #if defined(__HIPCC__) && !defined(STRATA_HIP_GFX906)
     if ((strata::core::r9700_q4_qsa_scores_thread() || strata::core::kqp_amd_dec()) && dispatch_policy.multi && active_blocks <= 0 && nq >= 4 && nq <= 32) {
         cudaStream_t st = (cudaStream_t) stream;

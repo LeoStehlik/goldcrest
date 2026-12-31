@@ -8,6 +8,7 @@
 #include "strata/core/kqp_cuda.hpp"
 #include "strata/core/per_device_flag.hpp"
 #include "strata/core/r9700_q4_draft.hpp"
+#include "strata/core/halo_q4.hpp"
 #include "strata/core/sm120_series.hpp"
 #include "strata/core/nv8211.hpp"
 #include "s26_tsum.cuh"
@@ -25,6 +26,10 @@
 #include <cstring>
 #include <stdexcept>
 #include <string>
+
+#if defined(__HIPCC__) && !defined(STRATA_HIP_GFX906)
+#include "halo_draft.cuh"
+#endif
 
 namespace strata::kernels {
 namespace {
@@ -1773,7 +1778,7 @@ __global__ void __launch_bounds__(WARPS * 32) gemm4_kernel(Df2Segs segs, const i
 // The Q4_0 GEMM with R rows a warp (R = 4, 2, 1) instead of 8, as gemm_rows_kernel is to gemm8_kernel: a group of 8 rows is shared by 8 / R warps, each reading only its
 // rows' nibbles and scales; every output keeps the arithmetic of gemm4_kernel (same steps in the same order per lane, the same xsum and shuffle tree), so the result is bitwise
 // the same.  The activations' per-column sum is recomputed by each of the group's warps (4 dp4a a column and step).
-template <int WARPS, int R, int UNR>
+template <int WARPS, int R, int UNR, bool Signed = false>
 __global__ void __launch_bounds__(WARPS * 32) gemm4_rows_kernel(Df2Segs segs, const int8_t* xq_, const float* xd_, int n_in, int ncols) {
     const int8_t* DF2_PDL_RESTRICT xq = xq_;
     const float* DF2_PDL_RESTRICT xd = xd_;
@@ -1799,7 +1804,17 @@ __global__ void __launch_bounds__(WARPS * 32) gemm4_rows_kernel(Df2Segs segs, co
 #pragma unroll
         for (int r = 0; r < R; ++r) {
             const uint2 raw = wq[(size_t) st * 256 + r * 32];
-            w[r] = make_int4((int) (raw.x & 0x0F0F0F0Fu), (int) ((raw.x >> 4) & 0x0F0F0F0Fu), (int) (raw.y & 0x0F0F0F0Fu), (int) ((raw.y >> 4) & 0x0F0F0F0Fu));
+            if constexpr (Signed) {
+                // Add 120 to each 0..15 nibble and flip the high bit of
+                // each byte. No carries cross bytes. This folds the -8
+                // zero point into the integer dot, once per weight.
+                auto centered = [](uint32_t t) {
+                    return (int) (((t & 0x0f0f0f0fu) + 0x78787878u) ^ 0x80808080u);
+                };
+                w[r] = make_int4(centered(raw.x), centered(raw.x >> 4), centered(raw.y), centered(raw.y >> 4));
+            } else {
+                w[r] = make_int4((int) (raw.x & 0x0F0F0F0Fu), (int) ((raw.x >> 4) & 0x0F0F0F0Fu), (int) (raw.y & 0x0F0F0F0Fu), (int) ((raw.y >> 4) & 0x0F0F0F0Fu));
+            }
             dw[r] = __half2float(wd[(size_t) st * 128 + r * 16]);
         }
         if constexpr (kDf2PdlPrefetch) { if (st == 0) pdl_wait(); }
@@ -1809,10 +1824,13 @@ __global__ void __launch_bounds__(WARPS * 32) gemm4_rows_kernel(Df2Segs segs, co
 #pragma unroll
         for (int c = 0; c < 8; ++c) {
             const int4 x = xv[(size_t) c * (n_in / 16) + st * 32];
-            int xsum = STRATA_DP4A(0x01010101, x.x, 0);
-            xsum = STRATA_DP4A(0x01010101, x.y, xsum);
-            xsum = STRATA_DP4A(0x01010101, x.z, xsum);
-            xsum = STRATA_DP4A(0x01010101, x.w, xsum);
+            int xsum = 0;
+            if constexpr (!Signed) {
+                xsum = STRATA_DP4A(0x01010101, x.x, 0);
+                xsum = STRATA_DP4A(0x01010101, x.y, xsum);
+                xsum = STRATA_DP4A(0x01010101, x.z, xsum);
+                xsum = STRATA_DP4A(0x01010101, x.w, xsum);
+            }
 #pragma unroll
             for (int r = 0; r < R; ++r) {
                 int isum = STRATA_DP4A(w[r].x, x.x, 0);
@@ -1824,7 +1842,16 @@ __global__ void __launch_bounds__(WARPS * 32) gemm4_rows_kernel(Df2Segs segs, co
         }
     }
     pdl_trigger();
-    df2_reduce_store_cols<R>(acc, lane, ncols, sg, row0 + sub * R);
+    if constexpr (Signed) {
+        static_assert(R == 1);
+        // Keep the 16,8,4,2,1 XOR addition order, distributing the
+        // eight column sums over the wave. Only store active columns.
+        const float total = s26ts::tsum<8>(acc[0], lane);
+        const int c = s26ts::tsum_token<8>(lane);
+        if (lane == s26ts::tsum_lane<8>(c) && c < ncols) sg.y[(size_t)c * sg.n_out + row0 + sub] = total;
+    } else {
+        df2_reduce_store_cols<R>(acc, lane, ncols, sg, row0 + sub * R);
+    }
 }
 
 // Clean-room MIT sm_80+ INT8 Tensor Core DFlash2 GEMM (Ampere RTX 3090 + Blackwell RTX 5090 / PRO 5000).
@@ -3474,6 +3501,15 @@ void df2_gemm(const Df2Mat* mats, int n, const void* xq, const float* xd, int n_
 #endif
     if (mats[0].q4) {   // the Q4_0 pack: 4 warps a block when the rows allow, else 2; the rows-a-warp variants (bitwise the same results) by matrix size
         static const int tune4 = [] { const char* e = std::getenv("STRATA_DF2_GEMM4"); return e ? std::atoi(e) : 0; }();   // 0: the table; 1: 8 rows a warp as before; 10 and up: that variant for every matrix (bench / A/B)
+#if defined(__HIP_PLATFORM_AMD__) && !defined(STRATA_HIP_GFX906)
+        static const bool signed_q4 = strata::core::halo_q4_dflash2();
+        if (signed_q4 && g_gemm_variant == 0 && tune4 == 0 && strata::core::kqp_strix_active() &&
+            (n_in == 2048 || n_in == 6144) && ncols > 0 && ncols <= 8) {
+            launch_pdl(gemm4_rows_kernel<1, 1, 1, true>, dim3(rows), dim3(32), 0, st, segs, xqp, xd, n_in, ncols);
+            check("draft_q4_signed");
+            return;
+        }
+#endif
         int v4 = g_gemm_variant != 0 ? g_gemm_variant : tune4 >= 10 ? tune4 : tune4 != 0 ? 1 : DF2_Q4_AUTO(rows);
 #if defined(__HIP_PLATFORM_AMD__)
         if (g_gemm_variant == 0 && tune4 == 0 && df2_attn_wmma_g12_enabled() && (rows % 16) == 0 &&

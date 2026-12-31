@@ -92,6 +92,17 @@ inline bool halo_q4_exact() {
 /// The fast (lossy) parts: the switch on, the card matched, STRATA_HALO_Q4_EXACT unset.
 inline bool halo_q4_fast() { return halo_q4_active() && !halo_q4_exact(); }
 
+/// Optional Qwen4 verification and DFlash2 kernels for the resident wide build.
+/// The standard MTP launch does not request this mode.
+inline bool halo_q4_dflash2() {
+#if defined(STRATA_HALO_Q4_BUILD) && defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906)
+    static const bool on = halo_q4_env("GOLDCREST_Q4_DFLASH2") && halo_q4_fast();
+    return on;
+#else
+    return false;
+#endif
+}
+
 /// A sub-switch of the Strix Halo set (STRATA_HALO_Q4_<NAME>=0 turns one part off; default on while the set is active).  Callers pass the
 /// name as a string literal (tools/settings_register.py finds the reads by the `_env` in this function's name).
 inline bool halo_q4_env_part(const char* name) {

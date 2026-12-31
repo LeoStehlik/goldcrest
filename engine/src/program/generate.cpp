@@ -144,6 +144,7 @@
 #if defined(STRATA_HAVE_DFLASH2)
 #include "strata/core/dflash2.hpp"
 #include "strata/core/r9700_q4_draft.hpp"
+#include "strata/core/halo_window.hpp"
 #include "strata/core/draft_cap.hpp"
 #include "strata/kernels/r9700_suffix_sam.hpp"
 #endif
@@ -28833,11 +28834,21 @@ int main(int argc, char** argv) {
                     ~NoHeadSampling() { v.set_head_sampling(true); }
                 } no_head_sampling(ver);
                 std::vector<int32_t> win((size_t) S), outw((size_t) S), nxt((size_t) S);
-                const int direct_win_cap = batch_direct_slot
+                int direct_win_cap = batch_direct_slot
                     ? strata::program::batch_direct_slot::direct_window_cap(
                           S, ver.max_t(), (int) strata::kernels::kVerifyMaxT,
                           (int) strata::kernels::kVerifyNarrowT, multi_gpu)
                     : S;
+                bool reference_read = false;
+#if defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906)
+                // Match the released --spec 3 prompt window even with wider draft trees.
+                if (strata::core::halo_q4_dflash2() &&
+                    !batch_direct_slot && !multi_gpu && !pipe && n_stages == 1 && all_experts_resident &&
+                    g.n_embd == 2048 && g.n_layers == 40 && strata::core::halo_q4_fast()) {
+                    direct_win_cap = std::min(direct_win_cap, 3);
+                    reference_read = true;
+                }
+#endif
                 if (batch_direct_slot) {
                     strata::kernels::SamplerParams greedy_rw{};
                     greedy_rw.greedy = true;
@@ -28852,7 +28863,7 @@ int main(int argc, char** argv) {
                     int T = (int) std::min<int64_t>(direct_win_cap, b - q);
                     // --lookup-max-t: the prompt's windows take the allowed sizes too (each size is a graph of its own);
                     // one whose graph finds no VRAM is dropped as in decode
-                    if (!batch_direct_slot && o.lookup_max_t > 0) {
+                    if (!reference_read && !batch_direct_slot && o.lookup_max_t > 0) {
                         T = graph_fits(policy.fit(T));
                         if (T < 0) { e = err; return false; }
                     }
@@ -28870,7 +28881,12 @@ int main(int argc, char** argv) {
                         for (int t = 0; t < T; ++t) { d_rows[t] = direct_slot; d_pos[t] = q + t; }
                         rw_ok = ver.run_slot_rows(d_rows, T, win.data(), d_pos, win_pool_fn, win_pool_user, outw.data(), e);
                     } else {
-                        rw_ok = ver.run(T, win.data(), q, win_pool_fn, win_pool_user, outw.data(), e);
+#if defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906)
+                        if (reference_read)
+                            rw_ok = ver.run_reference_prompt(T, win.data(), q, win_pool_fn, win_pool_user, outw.data(), e);
+                        else
+#endif
+                            rw_ok = ver.run(T, win.data(), q, win_pool_fn, win_pool_user, outw.data(), e);
                     }
                     if (!rw_ok || drive.d.failed) {
                         if (drive.d.failed && drive.d.fail) e = drive.d.fail;
@@ -32479,6 +32495,14 @@ int main(int argc, char** argv) {
 #endif  // STRATA_RTX30_CUDA
             static thread_local strata::core::R9700BigramSuffix srv_bigram;
             const bool srv_dink_on = !(hs_on && req_df2) && (req_df2 || srv_mtp_tree) && strata::core::r9700_q4_draft_part("STRATA_R9700_Q4_DF2_DINK", true) && !o.draft_conf_set;
+            strata::core::HaloWindow halo_window;
+            if (srv_dink_on && req_df2 && !batch_direct_slot && !multi_gpu && S_mtp <= 8 && req_sp.greedy &&
+                req_sp.temperature <= 0.0f && hist_n == 0 && !req_sp.logit_bias && req_logprobs < 0 && fol == nullptr &&
+                strata::core::kqp_strix_active()) {
+                halo_window.enabled = strata::core::halo_q4_dflash2();
+            }
+            const bool halo_nodes = halo_window.enabled && df2_trace && strata::core::halo_env_truthy(std::getenv("GOLDCREST_WINDOW_TRACE"));
+
 #ifdef STRATA_RTX30_CUDA
             const bool srv_rtx30_ev_on = !(hs_on && req_df2) && (req_df2 || use_mtp) &&
                 ((!o.draft_conf_set && strata::core::rtx30_q4_feature_fast("STRATA_RTX30_Q4_SPEC_EV", true)) ||
@@ -33292,7 +33316,8 @@ int main(int argc, char** argv) {
                         }
                     }
 #else  // not STRATA_RTX30_CUDA: the base text
-                    if (room_lin >= 2) T = srv_dink.choose_T(dprob.data(), room_lin);
+                    if (room_lin >= 2) T = halo_window.enabled ? halo_window.choose(dprob.data(), room_lin, nullptr)
+                                                          : srv_dink.choose_T(dprob.data(), room_lin);
 #endif  // STRATA_RTX30_CUDA
                 }
                 bool srv_round_tree = false;
@@ -33464,6 +33489,16 @@ int main(int argc, char** argv) {
 #else  // not STRATA_RTX30_CUDA: the base text
                             : srv_dink.choose_tree16_T(srv_tree16, tree_cap, sam_fast_skip_round ? (df2.sparse_kv_enabled() ? 1.48 : 1.25) : 0.0);
 #endif  // STRATA_RTX30_CUDA
+                        if (halo_window.enabled && !from_sfx && !sam_fast_skip_round) {
+                            T_tree = halo_window.choose(srv_tree16.reach + 1, std::min(tree_cap, srv_tree16.T), srv_tree16.parent);
+                            if (T_tree == 1) T = 1;
+                        }
+                        if (halo_nodes) {
+                            std::fprintf(df2_trace, "B %lld %d %d %d", (long long) p, T_tree, tree_cap, srv_tree16.T);
+                            for (int v = 1; v < srv_tree16.T; ++v)
+                                std::fprintf(df2_trace, " %d %d %.7g", (int) srv_tree16.parent[v], (int) srv_tree16.tok[v], (double) srv_tree16.reach[v]);
+                            std::fputc('\n', df2_trace);
+                        }
                         if (T_tree >= 2 && (!srv_tree16.is_linear_prefix(T_tree) || T_tree - 1 > (int) drafts.size())) {
                             T = T_tree;
                             srv_round_tree = true;
@@ -33822,6 +33857,11 @@ int main(int argc, char** argv) {
                     int32_t srv_tree_emitted[strata::spec::TreePlan16::kMaxT] = {};
                     a = strata::spec::walk_tree16_greedy(srv_tree16, T, outv.data(), srv_tree_path, srv_tree_emitted);
                     if (srv_dink_on) srv_dink.observe_tree_path(srv_tree_path, a + 1, T);
+                    if (halo_nodes) {
+                        std::fprintf(df2_trace, "P %lld %d", (long long) p, a + 1);
+                        for (int j = 0; j <= a; ++j) std::fprintf(df2_trace, " %d", (int) srv_tree_path[j]);
+                        std::fputc('\n', df2_trace);
+                    }
                     for (int i = 0; i <= a; ++i) {
                         outv[(size_t) i] = srv_tree_emitted[i];
                         window[(size_t) i] = srv_tree16.tok[srv_tree_path[i]];
@@ -34181,6 +34221,7 @@ int main(int argc, char** argv) {
                     if (r_ms > 0.1) {
                         const double r_rate = (double) (a + 1) / r_ms;
                         srv_ub_ema_rate = (srv_ub_ema_rate <= 0.0) ? r_rate : (0.85 * srv_ub_ema_rate + 0.15 * r_rate);
+                        if (halo_window.enabled && !merged) halo_window.observe(T, a);
                         if (req_df2 && !merged) srv_dink.observe(T, sam_fast_skip_round ? (r_ms + (df2.sparse_kv_enabled() ? 1.48 : 1.25)) : r_ms);
 #ifdef STRATA_RTX30_CUDA
                         if (srv_rtx30_ev_on && !merged) {

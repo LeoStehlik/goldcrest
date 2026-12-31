@@ -3,6 +3,9 @@
 // The per-token arithmetic of every kernel here is transcribed from its single-token original (fused_gdn.cu,
 // elementwise.cu) with the same operation order, so a verify window reproduces plain decode bit for bit.
 #include "strata/kernels/verify_kernels.hpp"
+#if defined(STRATA_HALO_Q4_BUILD) && defined(__HIPCC__)
+#include "strata/kernels/tree_verify_kernels.hpp"
+#endif
 #include "strata/kernels/gdn_pairing.hpp"
 #include "strata/core/bw_dense_defaults.hpp"
 #include "strata/core/geometry.hpp"
@@ -762,14 +765,14 @@ __global__ void __launch_bounds__(S * RG) gdn_deferred_flush_kernel(float* state
 // norm kernel below has the old kernel's code shape (S x RG threads, rg 0 holding oc), which makes it bitwise equal -
 // the 128-thread version differed from the old kernel by 1 ulp in ~7% of the outputs.
 constexpr int GS_COLS = 32;
-template<bool OUT>
+template<bool OUT, bool Save = false>
 __global__ void __launch_bounds__(GS_COLS * RG) gdn_step_split_kernel(float* __restrict__ state,
                                                                       const float* __restrict__ hbuf, int C,
                                                                       const float* __restrict__ gate,
                                                                       const float* __restrict__ beta,
                                                                       float* __restrict__ y, int h_k, int h_v, int T,
                                                                       const int32_t* __restrict__ n_keep,
-                                                                      int t_out_begin) {
+                                                                      int t_out_begin, float* saved_delta = nullptr) {
     __shared__ float sk[S], sq[S];
     __shared__ float red[RG][GS_COLS];
     const int head = blockIdx.x;
@@ -800,6 +803,8 @@ __global__ void __launch_bounds__(GS_COLS * RG) gdn_step_split_kernel(float* __r
         __syncthreads();
         const float kv_col = red[0][lc] + red[1][lc] + red[2][lc] + red[3][lc];
         const float delta = (ht[2 * qk + head * S + col] - g * kv_col) * beta[(size_t) t * h_v + head];
+        if constexpr (Save)
+            if (rg == 0) saved_delta[(size_t) t * value_dim + head * S + col] = delta;
         float o = 0.0f;
 #pragma unroll
         for (int r = 0; r < RPG; ++r) {
@@ -2269,6 +2274,31 @@ void gdn_conv_commit_groups(const GdnGroups& groups, int64_t conv_off, const flo
     check("gdn_conv_commit_groups");
 }
 #endif  // !__HIPCC__
+
+#if defined(STRATA_HALO_Q4_BUILD) && defined(__HIPCC__)
+void halo_gdn_save(float* state, const float* h, const float* gate, const float* beta,
+                   const float* z, const float* gamma, float eps, float* y, int T, void* xq,
+                   float* saved_delta, void* stream) {
+    cudaStream_t st = (cudaStream_t) stream;
+    constexpr int HV = 32;
+    const dim3 grid(HV, S / GS_COLS), block(GS_COLS, RG), ng(HV, (unsigned) T);
+    gdn_step_split_kernel<true, true><<<grid, block, 0, st>>>(
+        state, h, 8192, gate, beta, y, 16, HV, T, nullptr, 0, saved_delta);
+    if (xq)
+        gdn_out_norm_kernel<true><<<ng, dim3(S, RG), 0, st>>>(z, gamma, eps, y, HV, T, nullptr, 0, static_cast<GdnQ81*>(xq));
+    else
+        gdn_out_norm_kernel<false><<<ng, dim3(S, RG), 0, st>>>(z, gamma, eps, y, HV, T, nullptr, 0, nullptr);
+    check("halo_gdn_save");
+}
+void halo_gdn_apply(float* state, int64_t state_stride, const float* qkv, const float* h,
+                    const float* gate, const float* saved_delta, int max_t, const int32_t* keep, void* stream) {
+    constexpr int C = 8192;
+    gdn_conv_commit_layers_kernel<<<dim3(C / 256, 30), 256, 0, (cudaStream_t) stream>>>(
+        state + S * 32 * S, state_stride, qkv, max_t * C, C, keep);
+    check("halo_gdn_apply");
+    halo_gdn_linear_state(state, state_stride, h, gate, saved_delta, max_t, keep, stream);
+}
+#endif
 
 bool gdn_commit_layers(float* state, int64_t state_stride, int64_t conv_off, const float* qkv, int64_t qkv_stride,
                        const float* h, int64_t h_stride, const float* gate, const float* beta, int64_t gb_stride,

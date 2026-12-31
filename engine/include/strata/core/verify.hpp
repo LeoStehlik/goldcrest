@@ -147,6 +147,10 @@ public:
     /// One window: `tokens[0..T)` at positions pos0.., the pool served per layer; `out[t]` = argmax after token t.
     /// The PLE rows are gathered here from `ss.ple_prev` and the tokens.  Captures the T-token graph on first use.
     bool run(int T, const int32_t* tokens, int64_t pos0, PoolMultiFn pool, void* user, int32_t* out, std::string& err);
+#if defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906)
+    bool run_reference_prompt(int T, const int32_t* tokens, int64_t pos0, PoolMultiFn pool, void* user,
+                              int32_t* out, std::string& err);
+#endif
     /// Spec S2 (STRATA_UBTREE): verify a compact T<=8 rooted tree (Bole/TreeWY GDN + QSA ancestor append).
     bool run_tree(int T, const strata::spec::TreePlan& tree, int64_t pos0, PoolMultiFn pool, void* user,
                   int32_t* out, std::string& err);
@@ -935,6 +939,12 @@ private:
     // scores; see run()); without it only [0] is ever captured
     // (per window size T = 1..kVerifyLongT: a solo window is at most 8 rows (16 with --lookup-max-t), but a merge window of a wide batch is not)
     cudaGraphExec_t exec_[2][strata::kernels::kVerifyLongT + 1] = {};
+#if defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906)
+    // Resident prompt windows with the reference arithmetic, never used for decoding.
+    cudaGraphExec_t prompt_exec_[2][9] = {};
+    bool prompt_launched_[2][9] = {};
+    size_t drop_prompt_graphs();
+#endif
     const strata::spec::TreePlan* active_tree_ = nullptr;
     const strata::spec::TreePlan16* active_tree16_ = nullptr;
     bool has_active_tree() const { return active_tree_ != nullptr || active_tree16_ != nullptr; }
@@ -1069,6 +1079,7 @@ private:
     uint8_t* xil_ = nullptr;                                  // fork F4: the interleaved copy of xq_'s 2-4 columns
     uint8_t* sh_xq_ = nullptr;                                // T columns of q8_1 for shared expert branch
     float *qkv_L_ = nullptr, *h_L_ = nullptr, *gate_L_ = nullptr, *beta_L_ = nullptr;   // per GDN layer
+    float* gdn_delta_L_ = nullptr;  // optional [GDN layer, speculative node, value head, column]
     float *z_ = nullptr, *y_ = nullptr, *y_dummy_ = nullptr;
     float *qfull_ = nullptr, *qcur_ = nullptr, *kcur_ = nullptr, *vcur_ = nullptr, *idx_raw_L_ = nullptr;
     float *qidx_ = nullptr, *scores_ = nullptr, *attn_ = nullptr, *attn32_ = nullptr, *attn_scratch_ = nullptr;

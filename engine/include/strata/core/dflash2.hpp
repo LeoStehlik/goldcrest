@@ -282,6 +282,11 @@ private:
     int head_type_ = -1;
     int64_t n_dvocab_ = 0;
     int32_t* dvocab_ = nullptr;
+#if defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906)
+    uint8_t* draft_screen_ = nullptr;
+    float* draft_estimates_ = nullptr;
+    int screen_stride_ = 1;
+#endif
     uint8_t* dhead_ = nullptr;      ///< the draft vocabulary's head rows (owned), or null with head_w_ the whole head
     SharedHead shared_;             ///< offered by the MTP drafter (DF-05)
     bool dhead_shared_ = false;     ///< dhead_ / dvocab_ are the MTP drafter's, not freed here

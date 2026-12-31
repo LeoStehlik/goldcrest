@@ -36,6 +36,11 @@
 #include <cuda_fp16.h>
 #include <cuda_runtime.h>
 
+#if defined(__HIPCC__) && !defined(STRATA_HIP_GFX906)
+#include "strata/core/halo_q4.hpp"
+#include "s26_tsum.cuh"
+#endif
+
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -841,9 +846,38 @@ __device__ __forceinline__ float exact_dot_q45_k_warp(const uint8_t* __restrict_
     return sum;
 }
 
+#if defined(__HIPCC__) && !defined(STRATA_HIP_GFX906)
+// Keep the original bounds, but evaluate the seed and surviving rows with
+// the same 8-byte lane slices, FMA order and reduction as rdna_q80_dpp_kernel.
+constexpr int kHaloQ8Dpp = -8;
+__device__ __forceinline__ float halo_q8_score(const uint8_t* w, int row, const Q81Block* x, int lane) {
+    typedef uint32_t word_t __attribute__((aligned(2), may_alias));
+    float sum = 0.0f;
+    const int off = (lane & 3) * 8;
+#pragma unroll
+    for (int b = lane >> 2; b < 64; b += 8) {
+        const auto* blk = w + ((size_t) row * 64 + b) * 34;
+        const float d = __half2float(__ushort_as_half(*reinterpret_cast<const uint16_t*>(blk)));
+        const auto* a = reinterpret_cast<const word_t*>(blk + 2 + off);
+        const auto* z = reinterpret_cast<const int*>(x[b].qs + off);
+        const int dp = STRATA_DP4A((int) a[1], z[1], STRATA_DP4A((int) a[0], z[0], 0));
+        sum = fmaf(d * __low2float(x[b].ds), (float) dp, sum);
+    }
+    sum += s26ts::xmov<1>(sum);
+    sum += s26ts::xmov<2>(sum);
+    sum += s26ts::xmov<4>(sum);
+    sum += s26ts::xmov<8>(sum);
+    sum += s26ts::xmov<16>(sum);
+    return sum;
+}
+#endif
+
 template <int TYPE>
 __device__ __forceinline__ float exact_dot_dispatch(const uint8_t* __restrict__ raw_w, int row,
                                                     const Q81Block* __restrict__ xt, int n_in, int lane) {
+#if defined(__HIPCC__) && !defined(STRATA_HIP_GFX906)
+    if constexpr (TYPE == kHaloQ8Dpp) return halo_q8_score(raw_w, row, xt, lane);
+#endif
     if constexpr (TYPE == kTypeQ6_K) return exact_dot_q6_k_warp(raw_w, row, xt, n_in, lane);
     else if constexpr (TYPE == kTypeQ4_K) return exact_dot_q45_k_warp<false>(raw_w, row, xt, n_in, lane);
     else if constexpr (TYPE == kTypeQ5_K) return exact_dot_q45_k_warp<true>(raw_w, row, xt, n_in, lane);
@@ -1226,6 +1260,16 @@ bool vhead_bitplane_argmax(BitplaneHeadHandle* h, const void* x_q8_1, int T, int
         vhead_stage2_tiles_kernel<kTypeQ5_K><<<grid_s2, 128, 0, s>>>(
             reinterpret_cast<const uint8_t*>(h->raw_w), xq, h->n_in, h->n_out, h->n_tiles,
             h->d_max_lo, h->d_tile_hi, h->d_best);
+#if defined(__HIPCC__) && !defined(STRATA_HIP_GFX906)
+    } else if (h->n_in == 2048 && h->type == kTypeQ8_0 && strata::core::halo_q4_fast() &&
+               strata::core::halo_q4_dflash2()) {
+        const dim3 grid_dpp(128u, (unsigned) T);
+        vhead_eval_seed_kernel<kHaloQ8Dpp><<<(unsigned) T, 32, 0, s>>>(
+            reinterpret_cast<const uint8_t*>(h->raw_w), xq, h->n_in, h->n_out, h->d_seed_best, h->d_max_lo, h->d_best);
+        vhead_stage2_tiles_kernel<kHaloQ8Dpp><<<grid_dpp, 128, 0, s>>>(
+            reinterpret_cast<const uint8_t*>(h->raw_w), xq, h->n_in, h->n_out, h->n_tiles,
+            h->d_max_lo, h->d_tile_hi, h->d_best);
+#endif
     } else {
         vhead_eval_seed_kernel<kTypeQ8_0><<<(unsigned) T, 32, 0, s>>>(
             reinterpret_cast<const uint8_t*>(h->raw_w), xq, h->n_in, h->n_out, h->d_seed_best, h->d_max_lo, h->d_best);

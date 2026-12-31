@@ -391,11 +391,11 @@ constexpr int kTreeDfsCols = 8;
 constexpr int kTreeDfsRG = 4;
 constexpr int kTreeDfsRPG = S / kTreeDfsRG;  // 32
 
-template <int kMaxStack>
+template <int kMaxStack, bool Save = false>
 __global__ void __launch_bounds__(32) gdn_tree_dfs_split8_kernel(
     const float* state_, const float* hbuf_, int C,
     const float* gate_, const float* beta_, float* y_raw_,
-    int h_k, int h_v, int T, const int32_t* d_dfs_ops_) {
+    int h_k, int h_v, int T, const int32_t* d_dfs_ops_, float* saved_delta) {
     __shared__ __align__(16) float sk[S], sq[S];
     __shared__ float s_stack[kMaxStack][kTreeDfsRPG][32];
 
@@ -452,6 +452,8 @@ __global__ void __launch_bounds__(32) gdn_tree_dfs_split8_kernel(
         const float kv_col = k0 + k1 + k2 + k3;
 
         const float delta = (ht[2 * qk + head * S + col] - g * kv_col) * beta[(size_t) u * h_v + head];
+        if constexpr (Save)
+            if (rg == 0) saved_delta[(size_t) u * value_dim + head * S + col] = delta;
         float o = 0.0f;
 #pragma unroll
         for (int r = 0; r < kTreeDfsRPG; ++r) {
@@ -639,6 +641,53 @@ __global__ void __launch_bounds__(256) gdn_tree_conv_commit_layers_kernel(
 constexpr int kCommitCols = 32;
 constexpr int kCommitRG = 4;
 constexpr int kCommitRPG = S / kCommitRG;
+
+#if defined(STRATA_HALO_Q4_BUILD) && defined(__HIPCC__)
+// The accepted nodes can be non-consecutive. The correction at each was
+// formed from its parent's state in the verifier. Replay just the FP32
+// multiply and FMA on that path, in the same order, for each state tile.
+constexpr int kReplayCols = 4;
+constexpr int kReplayRows = 4;
+template <bool Tree>
+__global__ void __launch_bounds__(256) halo_gdn_replay_kernel(
+    float* __restrict__ bank, int64_t state_stride, const float* __restrict__ hbuf, int64_t h_stride,
+    const float* __restrict__ gate, int64_t gate_stride, const float* __restrict__ saved_delta,
+    const int32_t* __restrict__ path) {
+    constexpr int HV = 32, HK = 16, C = 8192, D = HV * S;
+    constexpr int lanes = S / kReplayCols;
+    const unsigned i = blockDim.x * blockIdx.x + threadIdx.x;
+    const int layer = blockIdx.y;
+    const int row = (i / (HV * lanes)) * kReplayRows;
+    const int head = (i / lanes) % HV;
+    const int col = (i % lanes) * kReplayCols;
+    const int qh = STRATA_GDN_QH(head, HK, HV);
+    float* state = bank + layer * state_stride + row * D + head * S + col;
+    const float* keys = hbuf + layer * h_stride + (HK + qh) * S + row;
+    const float* updates = saved_delta + layer * gate_stride * S + head * S + col;
+    const float* g = gate + layer * gate_stride + head;
+    float s[kReplayRows][kReplayCols];
+#pragma unroll
+    for (int r = 0; r < kReplayRows; ++r)
+        __builtin_memcpy(s[r], __builtin_assume_aligned(state + r * D, 16), 16);
+    const int n = path[0];
+#pragma unroll 1
+    for (int t = 0; t < n; ++t) {
+        const int node = Tree ? path[2 + t] : t;
+        const float decay = __expf(g[node * HV]);
+        float d[kReplayCols];
+        __builtin_memcpy(d, __builtin_assume_aligned(updates + node * D, 16), 16);
+#pragma unroll
+        for (int r = 0; r < kReplayRows; ++r) {
+            const float k = keys[node * C + r];
+#pragma unroll
+            for (int j = 0; j < kReplayCols; ++j) s[r][j] = fmaf(decay, s[r][j], k * d[j]);
+        }
+    }
+#pragma unroll
+    for (int r = 0; r < kReplayRows; ++r)
+        __builtin_memcpy(__builtin_assume_aligned(state + r * D, 16), s[r], 16);
+}
+#endif
 
 __global__ void __launch_bounds__(kCommitCols * kCommitRG) gdn_tree_state_commit_layers_kernel(
     float* __restrict__ state_base, int64_t state_layer_stride,
@@ -1031,7 +1080,7 @@ void gdn_tree_wy_norm(const float* state, const float* hbuf, int C, const float*
                       const float* beta, const float* z, const float* gamma, float eps,
                       float* y, int h_k, int h_v, int T, const int32_t* d_parent,
                       const uint32_t* d_anc_mask, void* stream, void* xq_q8_1,
-                      const int32_t* d_dfs_ops) {
+                      const int32_t* d_dfs_ops, float* saved_delta) {
     (void) d_anc_mask;
     if (T < 1 || T > 32) throw std::invalid_argument("gdn_tree_wy_norm: T out of range [1, 32]");
     if (d_dfs_ops == nullptr) throw std::invalid_argument("gdn_tree_wy_norm: d_dfs_ops required");
@@ -1054,15 +1103,23 @@ void gdn_tree_wy_norm(const float* state, const float* hbuf, int C, const float*
 #endif
     cudaStream_t cs = static_cast<cudaStream_t>(stream);
     const dim3 dfs_grid((unsigned) h_v, (unsigned) (S / kTreeDfsCols));
+#if defined(STRATA_HALO_Q4_BUILD) && defined(__HIPCC__)
+    if (saved_delta && T <= kTreeMaxT) {
+        launch_pdl(gdn_tree_dfs_split8_kernel<2, true>, dfs_grid, dim3(32), 0, cs,
+                   state, hbuf, C, gate, beta, y, h_k, h_v, T, d_dfs_ops, saved_delta);
+    } else
+#else
+    (void) saved_delta;
+#endif
     if (T <= kTreeMaxT) {
         launch_pdl(gdn_tree_dfs_split8_kernel<2>, dfs_grid, dim3(32), 0, cs,
-                   state, hbuf, C, gate, beta, y, h_k, h_v, T, d_dfs_ops);
+                   state, hbuf, C, gate, beta, y, h_k, h_v, T, d_dfs_ops, static_cast<float*>(nullptr));
     } else if (T <= 16) {
         launch_pdl(gdn_tree_dfs_split8_kernel<3>, dfs_grid, dim3(32), 0, cs,
-                   state, hbuf, C, gate, beta, y, h_k, h_v, T, d_dfs_ops);
+                   state, hbuf, C, gate, beta, y, h_k, h_v, T, d_dfs_ops, static_cast<float*>(nullptr));
     } else {
         launch_pdl(gdn_tree_dfs_split8_kernel<4>, dfs_grid, dim3(32), 0, cs,
-                   state, hbuf, C, gate, beta, y, h_k, h_v, T, d_dfs_ops);
+                   state, hbuf, C, gate, beta, y, h_k, h_v, T, d_dfs_ops, static_cast<float*>(nullptr));
     }
     const dim3 norm_grid((unsigned) h_v, (unsigned) T);
     if (xq_q8_1 != nullptr) {
@@ -1100,17 +1157,41 @@ void qsa_tree_append_ancestors(int32_t* sel, const int32_t* step_in, int32_t* st
     check("qsa_tree_append_ancestors");
 }
 
+#if defined(STRATA_HALO_Q4_BUILD) && defined(__HIPCC__)
+void halo_gdn_linear_state(float* state, int64_t state_stride, const float* h, const float* gate,
+                           const float* saved_delta, int max_t, const int32_t* keep, void* stream) {
+    constexpr int tiles = S * 32 * S / (kReplayRows * kReplayCols);
+    halo_gdn_replay_kernel<false><<<dim3(tiles / 256, 30), 256, 0, (cudaStream_t) stream>>>(
+        state, state_stride, h, max_t * 8192, gate, max_t * 32, saved_delta, keep);
+    check("halo_gdn_linear_state");
+}
+#endif
+
 void gdn_tree_commit_layers(float* state_base, int64_t state_layer_stride, int64_t conv_offset,
                             const float* qkv_base, int64_t qkv_layer_stride,
                             const float* h_base, int64_t h_layer_stride,
                             const float* gate_base, const float* beta_base, int64_t gb_layer_stride,
                             int C, int h_k, int h_v, int n_layers, const int32_t* d_tree_commit,
-                            void* stream) {
+                            void* stream, const float* saved_delta) {
     if (n_layers <= 0) return;
     gdn_tree_conv_commit_layers_kernel<<<dim3((unsigned) ((C + 255) / 256), (unsigned) n_layers), 256, 0,
                                          (cudaStream_t) stream>>>(
         state_base, state_layer_stride, conv_offset, qkv_base, qkv_layer_stride, C, d_tree_commit);
     check("gdn_tree_conv_commit_layers");
+#if defined(STRATA_HALO_Q4_BUILD) && defined(__HIPCC__)
+    if (saved_delta && C == 8192 && h_k == 16 && h_v == 32 && n_layers == 30 &&
+        gb_layer_stride <= 8 * h_v && !(state_layer_stride % 4) &&
+        !(reinterpret_cast<uintptr_t>(state_base) % 16) && !(reinterpret_cast<uintptr_t>(saved_delta) % 16)) {
+        constexpr int tiles = S * 32 * S / (kReplayRows * kReplayCols);
+        halo_gdn_replay_kernel<true><<<dim3(tiles / 256, (unsigned) n_layers), 256, 0, (cudaStream_t) stream>>>(
+            state_base, state_layer_stride, h_base, h_layer_stride, gate_base,
+            gb_layer_stride, saved_delta, d_tree_commit);
+        check("halo_gdn_tree_replay");
+        return;
+    }
+#else
+    (void) saved_delta;
+#endif
     gdn_tree_state_commit_layers_kernel<<<dim3((unsigned) h_v, (unsigned) (S / kCommitCols), (unsigned) n_layers),
                                           dim3(kCommitCols, kCommitRG), 0, (cudaStream_t) stream>>>(
         state_base, state_layer_stride, h_base, h_layer_stride, gate_base, beta_base, gb_layer_stride,

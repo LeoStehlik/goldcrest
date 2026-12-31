@@ -5,6 +5,7 @@
 #include "strata/core/geometry.hpp"
 #include "strata/core/kqp_amd.hpp"
 #include "strata/core/r9700_q4_draft.hpp"
+#include "strata/core/halo_q4.hpp"
 #ifdef STRATA_RTX30_CUDA
 #include "strata/core/rtx30_q4.hpp"
 #endif  // STRATA_RTX30_CUDA
@@ -45,6 +46,14 @@
 #ifdef STRATA_RTX30_CUDA
 #include <vector>
 #endif  // STRATA_RTX30_CUDA
+
+#if defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906)
+#include <numeric>
+namespace strata::kernels {
+void halo_draft_prepare(const void*, void*, int, int);
+bool halo_draft_project(const void*, const void*, const void*, float*, float*, int, int, void*);
+}
+#endif
 
 namespace strata::core {
 namespace {
@@ -200,6 +209,9 @@ Dflash2Drafter::~Dflash2Drafter() {
     fr(fcy_); fr(hctx_); fr(kc_); fr(vc_); fr(h_); fr(xn_); fr(xc_); fr(dyn_); fr(q_); fr(qn_); fr(k_); fr(v_); fr(kblk_); fr(ao_); fr(o_);
     fr(gate_); fr(up_); fr(mlp_); fr(part_); fr(fn_); fr(logits_); fr(topval_); fr(hsel_); fr(toptok_); fr(topscratch_);
     if (!dhead_shared_ && !blob_shared_) { fr(dvocab_); fr(dhead_); }
+#if defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906)
+    fr(draft_screen_); fr(draft_estimates_);
+#endif
     if (h_meta_) cudaFreeHost(h_meta_);
     if (h_out_) cudaFreeHost(h_out_);
     if (cs_) cudaStreamDestroy(cs_);
@@ -878,7 +890,9 @@ bool Dflash2Drafter::bind(const WeightTable& wt, const NativeHead* head, const s
     int eff_head_type = head->type();
     int64_t eff_row_bytes = row_bytes;
 #ifdef STRATA_DF2_Q4_HEAD
-    if (!vocab.empty() && dhead_ != nullptr && !dhead_shared_ && eff_head_type != GGML_Q4_0 && (N_ % 32) == 0 &&
+    const bool retain_q8 = strata::core::kqp_strix_active() && eff_head_type == GGML_Q8_0 &&
+                           strata::core::halo_q4_dflash2();
+    if (!retain_q8 && !vocab.empty() && dhead_ != nullptr && !dhead_shared_ && eff_head_type != GGML_Q4_0 && (N_ % 32) == 0 &&
         (r9700_q4_draft_part("STRATA_R9700_Q4_DF2_HEAD_Q4", true) || strata::core::kqp_amd_active())) {
         const size_t in_rb = (size_t) row_bytes;
         const size_t out_rb = (size_t) (N_ / 32) * 18;
@@ -914,6 +928,29 @@ bool Dflash2Drafter::bind(const WeightTable& wt, const NativeHead* head, const s
     }
 #endif
     if (!bind_raw(embed, hw, eff_head_type, head_rows, vocab, err)) return false;
+#if defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906)
+    if (strata::core::halo_q4_dflash2() && strata::core::kqp_strix_active() && !draft_screen_ &&
+        N_ == 2048 && head_type_ == GGML_Q8_0 && n_dvocab_ >= 8192 && n_dvocab_ <= 248320) {
+        screen_stride_ = 4099;
+        // An invertible permutation separates consecutive word fragments before shortlisting.
+        while (std::gcd((int)n_dvocab_, screen_stride_) != 1) --screen_stride_;
+        const size_t storage = (n_dvocab_ + 15) / 16 * 16 * 896;
+        const size_t scratch = 7 * n_dvocab_ * sizeof(float);
+        if (cudaMalloc((void**) &draft_screen_, storage) != cudaSuccess ||
+            cudaMalloc((void**) &draft_estimates_, scratch) != cudaSuccess) {
+            err = "dflash2: the optional draft shortlist does not fit";
+            return false;
+        }
+        kernels::halo_draft_prepare(head_w_, draft_screen_, (int)n_dvocab_, screen_stride_);
+        if (cudaGetLastError() != cudaSuccess || cudaDeviceSynchronize() != cudaSuccess) {
+            err = "dflash2: preparing the shortlisting matrix failed";
+            return false;
+        }
+        vram_ += storage + scratch;
+        std::fprintf(stderr, "Goldcrest: 3-bit draft shortlist, stride %d, %lld candidates\n",
+                     screen_stride_, (long long) n_dvocab_);
+    }
+#endif
     std::fprintf(stderr, "strata dflash2: %lld-token draft head (%.1f MiB%s), drafter %.0f MiB of VRAM (%s weights)\n", (long long) n_dvocab_,
                  (double) (n_dvocab_ * eff_row_bytes) / 1048576.0, dhead_shared_ ? ", the MTP drafter's copy, no second one" : "", (double) vram_ / 1048576.0, q4_ ? "Q4_0" : "Q8_0");
     // the pack's selector codebooks as Q4_0 rows (tools/dflash2_pack.py --q4_0-selector; strata_control/drafting.py reads this text from the program to know it can use that pack)
@@ -1093,6 +1130,13 @@ bool Dflash2Drafter::record_block(cudaStream_t cs, std::string& err, bool rope) 
         if (!skip_part("head")) {
             // the verify window's head kernel (interleaved activations, rows a warp by the card's table): bitwise native_mmvq's output, so the drafts are the same
             static const bool il_on = [] { const char* e = std::getenv("STRATA_DF2_HEAD_IL"); return !(e && e[0] == '0'); }();
+#if defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906)
+            if (draft_screen_ && ndraft_ == 7 &&
+                halo_draft_project(head_w_, draft_screen_, xq_, draft_estimates_, logits_, (int)n_dvocab_,
+                                   screen_stride_, cs)) {
+                // The normal top-k and selector consume the rescored subset.
+            } else
+#endif
             if (il_on && native_mmvq_il_supported(head_type_, ndraft_, (int) n_dvocab_)) {
                 native_q8_1_interleave(xq_, xil_, N_, ndraft_, cs);
                 native_mmvq_il(head_type_, head_w_, xq_, xil_, logits_, N_, (int) n_dvocab_, ndraft_, cs);
