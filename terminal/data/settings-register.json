@@ -18963,9 +18963,9 @@
    "launch_sets": [],
    "launch_reads": [],
    "doc_mentions": [],
-   "status": "opt-out",
+   "status": "default",
    "owner": "gpu-strixhalo-q4",
-   "note": "Combine the BF16 projection with residual mixing where supported. The parent Qwen4 Halo profile must also be active.",
+   "note": "The active Qwen4 Halo profile combines the BF16 projection with residual mixing on eligible shapes by default. Set STRATA_HALO_Q4_UPMIX=0 to disable this path.",
    "retire_after": "",
    "retired_in": ""
   },

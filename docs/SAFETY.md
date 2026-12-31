@@ -98,7 +98,7 @@ That is the full list found in the code. Some details:
   does not control what they send.
 
 The server also has browser protections (a host check, an origin check, no CORS by default). They are in
-[SECURITY.md](../.github/SECURITY.md#what-the-server-exposes).
+[the archived Strata guide](https://github.com/LeoStehlik/skeptikal-strata/blob/df2be964422154e92fc39b765070727326ba4300/.github/SECURITY.md#what-the-server-exposes).
 
 ## How downloads are checked
 
@@ -144,7 +144,7 @@ check off, and it is never on by default.
 **The one-line install** (`curl ... | sh`, `irm ... | iex`) checks the Terminal archive's SHA-256 and the signed feed with the
 Terminal it just unpacked. The checksum and the key come from the same release as the archive, so the first install trusts
 HTTPS and the `Niko1221/Strata` release itself. What that means, and how to read the script first, is in
-[SECURITY.md](../.github/SECURITY.md#how-far-to-trust-curl--sh-and-irm--iex). Later updates are checked against the key already on
+[the archived Strata guide](https://github.com/LeoStehlik/skeptikal-strata/blob/df2be964422154e92fc39b765070727326ba4300/.github/SECURITY.md#how-far-to-trust-curl--sh-and-irm--iex). Later updates are checked against the key already on
 your PC.
 
 **Code signing.** The Windows installer is not code-signed yet, so Windows shows "Windows protected your PC". The signing and
