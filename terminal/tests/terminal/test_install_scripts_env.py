@@ -13,8 +13,12 @@ SH = ROOT.parent / "tools" / "packaging" / "install.sh"
 
 class Text(unittest.TestCase):
     def test_the_readme_one_liner_cannot_succeed_on_a_failed_download(self):
-        for name in ("README.md", "docs/lang/README.de.md", "docs/INSTALL.md", "docs/TERMINAL_LAUNCH.md"):
-            text = (ROOT.parent / name).read_text(encoding="utf-8")
+        front = (ROOT.parent / "README.md").read_text(encoding="utf-8")
+        self.assertNotIn("install.sh | sh", front)
+        self.assertIn("https://github.com/LeoStehlik/goldcrest/releases/tag/", front)
+        docs = ROOT.parent / "docs"
+        for name in (docs / "INSTALL.md", docs / "TERMINAL_LAUNCH.md", *sorted((docs / "lang").glob("README.*.md"))):
+            text = name.read_text(encoding="utf-8")
             self.assertNotIn("install.sh | sh", text, name)                    # `curl ... | sh` runs nothing and exits 0 when curl fails
             self.assertIn("install.sh -o install.sh && sh install.sh", text, name)
 

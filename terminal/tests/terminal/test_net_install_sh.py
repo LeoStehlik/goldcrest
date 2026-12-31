@@ -99,10 +99,16 @@ class DocumentedLines(unittest.TestCase):
         self.assertEqual(left, [])
 
     def test_the_readme_lines(self):
-        text = (ROOT.parent / "README.md").read_text(encoding="utf-8")
-        self.assertIn("curl -fsSL --connect-timeout 15 --max-time 120 https://github.com/Niko1221/Strata/releases/latest/download/install.sh "
-                      "-o install.sh && sh install.sh", text)
-        self.assertIn("irm -TimeoutSec 120 https://github.com/Niko1221/Strata/releases/latest/download/install.ps1 | iex", text)
+        # The Goldcrest front page links directly to the release. Preserve
+        # the download limits in the upstream installation guides.
+        front = (ROOT.parent / "README.md").read_text(encoding="utf-8")
+        self.assertNotIn("Niko1221/Strata/releases/latest/download/install.", front)
+        docs = ROOT.parent / "docs"
+        for guide in [docs / "INSTALL.md", *sorted((docs / "lang").glob("README.*.md"))]:
+            text = guide.read_text(encoding="utf-8")
+            self.assertIn("curl -fsSL --connect-timeout 15 --max-time 120 https://github.com/Niko1221/Strata/releases/latest/download/install.sh "
+                          "-o install.sh && sh install.sh", text)
+            self.assertIn("irm -TimeoutSec 120 https://github.com/Niko1221/Strata/releases/latest/download/install.ps1 | iex", text)
 
 
 class InstallPs1Text(unittest.TestCase):

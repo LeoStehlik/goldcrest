@@ -587,16 +587,22 @@ class Credits(unittest.TestCase):
             self.assertNotIn(other, paragraph, other)
 
     def test_the_docs_list_the_five_builds_and_the_gsq_credit(self):
-        readme = (ROOT.parent / "README.md").read_text(encoding="utf-8")
-        i = readme.index("<b>Inkling 2 Mini</b>")
-        section = readme[i:readme.index("</details>", i)]
-        self.assertIn("SQ-20 (19.37 GB)", section)
-        self.assertIn("IQ3\\_S (11.43 GB)", section)
-        self.assertIn("UD-Q4\\_K\\_XL (17.63 GB)", section)
-        for gone in LEGACY:
-            self.assertNotIn(gone.replace("_", "\\_"), section, gone)
-        self.assertLess(section.index("**Strata**"), section.index("**GSQ-RCO**"))
-        self.assertLess(section.index("**GSQ-RCO**"), section.index("**Unsloth**"))
+        # Goldcrest lists its own Linux releases at the root. The upstream
+        # installer and its full catalogue are documented in the Strata guides.
+        guides = sorted((ROOT.parent / "docs/lang").glob("README.*.md"))
+        self.assertGreaterEqual(len(guides), 7)
+        for guide in guides:
+            with self.subTest(guide=guide.name):
+                readme = guide.read_text(encoding="utf-8")
+                i = readme.index("<b>Inkling 2 Mini</b>")
+                section = readme[i:readme.index("</details>", i)]
+                self.assertIn("SQ-20 (19.37 GB)", section)
+                self.assertIn("IQ3\\_S (11.43 GB)", section)
+                self.assertIn("UD-Q4\\_K\\_XL (17.63 GB)", section)
+                for gone in LEGACY:
+                    self.assertNotIn(gone.replace("_", "\\_"), section, gone)
+                self.assertLess(section.index("**Strata**"), section.index("**GSQ-RCO**"))
+                self.assertLess(section.index("**GSQ-RCO**"), section.index("**Unsloth**"))
         models = (ROOT.parent / "docs" / "MODELS.md").read_text(encoding="utf-8")
         self.assertIn("GSQ + RCO by IST Austria DASLab, Apache-2.0", models)
 
