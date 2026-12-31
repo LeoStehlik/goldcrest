@@ -84,7 +84,10 @@ def cli(meta):
     else:
         p.add_argument("--ple", type=Path, required=True, help="separate BF16 engram GGUF")
         p.add_argument("--mtp", type=Path, required=True, help="native Qwen4 MTP directory")
-        wide = meta.get("revision") == "2026.12.5"
+        wide = meta["launch"]["env"].get("STRATA_HALO_Q4_WIDE") == "1"
+        if wide and "dflash2" in meta:
+            p.add_argument("--dflash2", type=Path, metavar="PACK",
+                           help="use the optional Q4_0 DFlash2 pack with resident wide prefill (default MTP)")
         if wide or meta.get("revision") == "2026.12.4":
             modes = ("parallel", "serial", "reference")
             if wide:
@@ -95,7 +98,7 @@ def cli(meta):
                                 "serial runs the same kernels on one stream. reference uses the 2026.12.3 path.")
             p.add_argument("--verify-gates", action="store_true",
                            help="compare every eligible BF16 projection with rocBLAS (slower)")
-        if meta.get("revision") in ("2026.12.3", "2026.12.4", "2026.12.5"):
+        if wide or meta.get("revision") in ("2026.12.3", "2026.12.4"):
             p.add_argument("--replay", choices=("padded", "cold", "off"), default="padded",
                            help="Qwen4 replay schedule. Use off for the R2 reuse policy.")
         p.add_argument("--hc-inject", choices=("exact", "library", "verify"),
@@ -115,7 +118,7 @@ def cli(meta):
     p.add_argument("--port", type=int, default=8083)
     version = meta["upstream"] + ("-" + meta["revision"] if meta.get("revision") else "")
     default_state = Path.home() / ".local/state/skeptikal-strata" / version
-    if meta.get("revision") == "2026.12.5":
+    if not flash and wide:
         default_state = Path.home() / ".local/state/goldcrest" / meta["revision"]
     p.add_argument("--state-dir", type=Path, default=default_state)
     p.add_argument("--exe", type=Path, help="explicit local rebuild instead of the release binary")
@@ -123,6 +126,8 @@ def cli(meta):
     mode.add_argument("--check", action="store_true", help="resolve and verify the command without loading weights or serving")
     mode.add_argument("--stdio", action="store_true", help="use engine protocol for local benchmarks, no HTTP")
     a = p.parse_args()
+    if getattr(a, "dflash2", None) and a.prefill_mode != "wide":
+        p.error("--dflash2 needs --prefill-mode wide with all experts resident")
     if not 1 <= a.port <= 65535:
         p.error("port must be in 1..65535")
     if not flash and a.conversation_cache_mib is not None:
@@ -233,9 +238,32 @@ def qwen4_settings(cfg, a, state):
     env.update(STRATA_HALO_Q4_DEFER_IDLE_SAVE="1", STRATA_SESSION_READ="async", STRATA_SESSION_SCOPE=scope)
 
 
+def dflash2_vocab():
+    """IDs only. The target still considers the entire 248,320-row vocabulary."""
+    return struct.pack("<65536i", *range(65536)) + struct.pack("<1320i", *range(247000, 248320))
+
+
+def dflash2_settings(cfg, info, pack, state):
+    require(pack, info["pack_sha256"])
+    data = dflash2_vocab()
+    if hashlib.sha256(data).hexdigest() != info["vocab_sha256"]:
+        raise SystemExit("Incorrect DFlash2 draft vocabulary")
+    vocab = state / "dflash2-vocab.bin"
+    write_private(vocab, data)
+    # Keep Control from supplying a fixed confidence threshold. The worker
+    # selects the window from the current proposal tree and prior accepts.
+    cfg["drafting"] = "manual"
+    args = cfg["args"]
+    args[args.index("--spec") + 1] = "8"
+    args.extend(["--draft", "dflash2", "--draft-model", str(pack), "--draft-fallback", "none",
+                 "--draft-cap", "8", "--mtp-draft-vocab", str(vocab)])
+    cfg["env"].update(info["env"])
+
+
 def check_qwen4_binary(exe, env):
     """The version and geometry alone cannot identify a compatible local rebuild."""
     checks = [
+        ("GOLDCREST_Q4_DFLASH2", b"GOLDCREST_Q4_DFLASH2", "Goldcrest DFlash2 decode", "omit --dflash2"),
         ("STRATA_HALO_Q4_EXPERT_WMMA", b"STRATA_HALO_Q4_EXPERT_WMMA", "Q8 expert tiles", "--prefill-mode reference"),
         ("STRATA_HALO_Q4_GATES", b"STRATA_HALO_Q4_GATES", "BF16 projections", "--prefill-mode reference"),
         ("STRATA_HALO_Q4_WIDE", b"Goldcrest: gfx1151 resident prefill", "wide prefill", "--prefill-mode parallel"),
@@ -299,12 +327,14 @@ def main():
     policy_settings(cfg, a)
     if not flash:
         qwen4_settings(cfg, a, state)
+        if "dflash2" in paths:
+            dflash2_settings(cfg, meta["dflash2"], paths["dflash2"], state)
     cfg.update(exe=str(exe), args_written=cfg["args"].copy(), host="127.0.0.1", port=a.port,
                cwd=str(control), lib_dirs=[str(runtime)], tokenizer=str(paths["pack"] / "tokenizer"),
                log=str(state / "strata.log"))
     # Keep one build's fast-kernel and packing switches out of the other build.
     for name in list(os.environ):
-        if name.startswith("STRATA_"):
+        if name.startswith(("STRATA_", "GOLDCREST_")):
             del os.environ[name]
     os.environ.update(cfg["env"])
     os.environ.update(STRATA_INSTALL_DIR=str(state), STRATA_NO_HANDOVER="1",
@@ -334,6 +364,10 @@ def main():
                      "--conversation-spill-mib": "16384" if a.persist_conversations else "0",
                      "--conversation-spill-dir": str(state / "conversations") if a.persist_conversations else None,
                      "--session-min-free-mib": "65536" if a.persist_conversations else None})
+        if "dflash2" in paths:
+            pins.update({"--spec": "8", "--draft": "dflash2", "--draft-model": str(paths["dflash2"]),
+                         "--draft-fallback": "none", "--draft-cap": "8", "--draft-conf": None,
+                         "--mtp-draft-vocab": str(state / "dflash2-vocab.bin")})
         if args.count("--conversation-spill-persist") != int(a.persist_conversations):
             raise SystemExit("Control changed the requested SSD persistence policy.")
     for name, value in pins.items():

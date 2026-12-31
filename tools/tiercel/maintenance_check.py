@@ -23,6 +23,8 @@ GLIMMER = "3f6789f7f641da516bd29ceb923b461996c5282ba0f403aa087c6a30a68d1c01"
 NATIVE = "6bd448028c0390f40f7aa8a0514758ad1d42964c5b5d02669cad0ae947aa3791"
 ORDER_SOURCE = "865b40578e2ef070308b92182b75a6d061690e28"
 ORDER_BINARY = "d5e10b15eff38c6ff08f379e5333a7f301a32d53070c76b5bf9e31b9358d1ac4"
+DECODE_SOURCE = "3f242502a4162d3dc62cda2cbab8d51aa55304c3"
+DECODE_BINARY = "9b68898cf6c3944eb6ced518295f5c73f3e4aa09742417012b5b6d32997306ac"
 WIDE_SOURCE = "5e4005bb91e3364f56bad1de4648ff3a251799d9"
 WIDE_BINARY = "9cc8a1b4912251da157ca715b94a85c11c35fc5b99d186e4e1b7135b7c40499a"
 FAST_SOURCE = "f3d071772abba3b58db36adff8a9ef66e6768d8a"
@@ -88,6 +90,38 @@ def wide_manifest(root, source):
     return dict(b, revision="2026.12.5", engine_source=WIDE_SOURCE, binary_sha256=WIDE_BINARY)
 
 
+def dflash2_profile():
+    """The launcher enables this profile only for an explicitly supplied Q4_0 pack."""
+    return {
+        "pack_sha256": "5998c27230a728413d0011a3f9522ea9f856b1ccd8d7f078c4a3335b62ff008b",
+        "vocab_sha256": "10ced158ff7a74a9fd76148ed2a3f44b7a83cec93d32a78c1e945b507f858452",
+        "env": {
+            "GOLDCREST_Q4_DFLASH2": "1",
+            "GOLDCREST_Q4_DECODE": "1",
+            "GOLDCREST_EXPERT_DOWN": "1",
+            "GOLDCREST_ROWS": "1",
+            "STRATA_SH_STREAM": "1",
+            "STRATA_VERIFY_EARLY_PLE_FLAG": "1",
+            "STRATA_FUSE_HITS": "1",
+            "STRATA_FUSE_WAIT": "1",
+            "STRATA_SIDE_MIXER": "2",
+            "STRATA_VERIFY_QDEDUP": "1",
+            "STRATA_KQP_AMD_BATCH": "0",
+            "STRATA_KQP_AMD_DEC": "1",
+            "STRATA_KQP_AMD_WMMA_DENSE": "0",
+            "STRATA_KQP_STRIX": "1",
+            "STRATA_KQP_STRIX_EXACT": "1",
+            "STRATA_UBTREE": "1",
+        },
+    }
+
+
+def decode_manifest(root, source):
+    """Retain the MTP launch and keep the speculative settings separate."""
+    return dict(wide_manifest(root, source), revision="2026.12.6", engine_source=DECODE_SOURCE,
+                binary_sha256=DECODE_BINARY, dflash2=dflash2_profile())
+
+
 def package(root, expected_source=None):
     """Check release identities. Check the external archive checksum before extracting it."""
     b = json.loads((root / "BUILD.json").read_text(encoding="utf-8"))
@@ -95,7 +129,10 @@ def package(root, expected_source=None):
     check(re.fullmatch(r"[a-f0-9]{40}", source), "invalid Control revision")
     if expected_source is not None:
         check(source == expected_source, "unexpected Control revision")
-    if revision == "2026.12.5":
+    if revision == "2026.12.6":
+        check(b == decode_manifest(root, source), "changed Goldcrest Qwen4 decode profile")
+        workers = [("strata", "binary_sha256", DECODE_BINARY)]
+    elif revision == "2026.12.5":
         check(b == wide_manifest(root, source), "changed Goldcrest Qwen4 profile")
         workers = [("strata", "binary_sha256", WIDE_BINARY)]
     elif revision == "2026.12.4":
@@ -302,7 +339,7 @@ def main():
         sys.path.insert(0, str(CONTROL))
         if result.get("revision") not in ("r5.1", "r5.2", "r5.3"):
             result["qwen4"] = xml_cases()
-        if result.get("revision") not in ("r2.1", "r2.2", "2026.12.3", "2026.12.4", "2026.12.5"):
+        if result.get("revision") not in ("r2.1", "r2.2", "2026.12.3", "2026.12.4", "2026.12.5", "2026.12.6"):
             result["glimmer"] = glimmer_cases()
         # Server logs go to the terminal, leaving one JSON document on stdout.
         with contextlib.redirect_stdout(sys.stderr):
