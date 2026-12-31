@@ -26,6 +26,8 @@ Get the model weights separately. Each guide lists its dependencies and checksum
 
 ## What we measured
 
+**[Qwen4 decode work in source](docs/QWEN4_DECODE.md)** sped up ordinary decoding by 3.27%, MTP by 4.49% and DFlash-2 by 4.87% on six prompts in both launch orders. All 36 replies matched the release token for token within each mode. The 2026.12.5 download stays unchanged.
+
 **What changed on Qwen4?** Our own previous release took 16.50 seconds in the six-read rerun. Goldcrest saved 7.34 seconds per read. All 367 generated IDs on 71 test requests matched the earlier build. First-token scores changed on 17 requests. [See the timing and output checks](docs/bench-results/2026-12-30-goldcrest-qwen4).
 
 **I trained a Glimmer loop adapter here and on a rented H100.** The H100 took 7m12s. Tiercel took 1h37m30s. I released the one trained on Tiercel. [Why we picked it](https://github.com/LeoStehlik/skeptikal-strata/discussions/1) · [Replay the experiment](docs/GLIMMER_T2.md#run-the-experiment) · [Where the second pass helped and where it cost time](docs/GLIMMER_T2.md)
