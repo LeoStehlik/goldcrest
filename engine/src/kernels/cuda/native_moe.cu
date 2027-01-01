@@ -36,6 +36,11 @@
 #include <limits>
 #include <stdexcept>
 
+#if defined(STRATA_HALO_Q4_BUILD) && defined(__HIPCC__)
+#include "strata/core/halo_q4.hpp"
+#include <type_traits>
+#include <cstdlib>
+#endif
 namespace strata::kernels {
 namespace {
 constexpr int KU = strata::core::kCompiledGeometry.n_expert_used;   // 10 for Flash-Next: the combine kernels below are written for exactly this many ranks (<= 16: the hit mask is an int)
@@ -221,9 +226,84 @@ bool vec4_combine_supported(const float* parts, const float* shared, const float
     return k == KU && n_embd > 0 && (n_embd & 3) == 0 &&
            (((uintptr_t) parts | (uintptr_t) shared | (uintptr_t) output) & 15u) == 0;
 }
+#if defined(STRATA_HALO_Q4_BUILD) && defined(__HIPCC__)
+// Narrow eight-expert mixture. Give the compiler the exact shape so it can
+// issue all eight independent reads before accumulating them in route order.
+template<int N, int V, bool ZADD, bool GATED, bool Early>
+__global__ void __launch_bounds__(N) halo_expert_mix(const float* __restrict__ parts, const float* __restrict__ weights,
+        const float* __restrict__ shared, float* __restrict__ output,const float* __restrict__ sg) {
+    constexpr int D=2048;
+    const int tid=threadIdx.x+blockDim.x*blockIdx.x;
+    const int token=blockIdx.y;
+    using Vec=std::conditional_t<V==1,float,std::conditional_t<V==2,float2,float4>>;
+    Vec values[8];
+    float scale=1.f;
+    if constexpr(GATED&&Early) scale=__fdividef(1.0f,1.0f+__expf(-sg[token]));
+#pragma unroll
+    for(int i=0;i<8;i++){
+        const auto* p=reinterpret_cast<const Vec*>(parts+(token*8+i)*D);
+        values[i]=p[tid];
+    }
+    const auto ix=token*(D/V)+tid;
+    const auto src=reinterpret_cast<const Vec*>(shared)[ix];
+    auto at=[](const Vec& q,int i){
+        if constexpr(V==1)return q;
+        else if constexpr(V==2)return i?q.y:q.x;
+        else return i==0?q.x:i==1?q.y:i==2?q.z:q.w;
+    };
+    float s[V]={};
+#pragma unroll
+    for(int j=0;j<V;j++){
+        float p=at(values[0],j);
+        if constexpr(ZADD)p=0.f+p;
+        s[j]=p*weights[8*token];
+    }
+#pragma unroll
+    for(int i=1;i<8;i++){
+#pragma unroll
+        for(int j=0;j<V;j++){
+            float p=at(values[i],j);
+            if constexpr(ZADD)p=0.f+p;
+            s[j]=fmaf(p,weights[8*token+i],s[j]);
+        }
+    }
+    if constexpr(GATED&&!Early)scale=__fdividef(1.0f,1.0f+__expf(-sg[token]));
+#pragma unroll
+    for(int j=0;j<V;j++) {
+        float sh=at(src,j);
+        if constexpr(GATED) {
+#pragma clang fp contract(off)
+            sh=sh*scale;
+            asm volatile("" : "+v"(sh));
+        }
+        s[j]+=sh;
+    }
+    if constexpr(V==1)output[ix]=s[0];
+    if constexpr(V==2)reinterpret_cast<float2*>(output)[ix]=make_float2(s[0],s[1]);
+    if constexpr(V==4)reinterpret_cast<float4*>(output)[ix]=make_float4(s[0],s[1],s[2],s[3]);
+}
+
+template<int B, int V, bool EARLY, bool ZADD, bool GATED>
+void launch_halo_mix(const float* parts, const float* weights, const float* shared, float* output,
+        const float* sg, int n_tok, cudaStream_t s) {
+    halo_expert_mix<B,V,ZADD,GATED,EARLY><<<dim3(2048/V/B,n_tok),B,0,s>>>(parts,weights,shared,output,sg);
+}
+#endif
 template<bool ZADD, bool GATED>
 bool launch_selected(bool vector, const float* parts, const float* weights, const float* shared, float* output,
                     int64_t n_embd, int64_t k, int n_tok, cudaStream_t s, const float* sg) {
+#if defined(STRATA_HALO_Q4_BUILD) && defined(__HIPCC__)
+    if constexpr (ZADD && GATED) {
+        static const bool short_mix = ::strata::core::halo_q4_sustained();
+        if (short_mix && shared && sg && n_embd == 2048 && k == 8 && n_tok >= 1 && n_tok <= 8 &&
+            (((uintptr_t) parts | (uintptr_t) shared | (uintptr_t) output) & 15u) == 0 &&
+            strata::core::halo_q4_dflash2()) {
+            if (n_tok <= 4) launch_halo_mix<32, 2, false, ZADD, GATED>(parts,weights,shared,output,sg,n_tok,s);
+            else launch_halo_mix<32, 2, false, ZADD, GATED>(parts,weights,shared,output,sg,n_tok,s);
+            return false;
+        }
+    }
+#endif
     if (vector) {
         const int64_t n4 = n_embd >> 2;
         launch_pdl(combine_k_vec4<ZADD, GATED>, dim3(unsigned((n4 + 127) / 128), (unsigned) n_tok), dim3(128), 0, s,

@@ -15,6 +15,9 @@
 #endif
 #include "strata/core/rdna23_opt.hpp"
 #include "strata/core/halo_q4.hpp"
+#if defined(__HIPCC__) && !defined(STRATA_HIP_GFX906) && defined(STRATA_HALO_Q4_BUILD)
+namespace strata::core::warm { unsigned *pulse(int*); }
+#endif
 #include "strata/core/r9700_q4.hpp"
 #ifdef STRATA_RTX30_CUDA
 #include "strata/core/rtx30_q4.hpp"
@@ -6973,18 +6976,121 @@ __global__ void __launch_bounds__(256) native_gu_lds_kernel(const unsigned long 
 }
 
 #if defined(__HIPCC__) && !defined(STRATA_HIP_GFX906) && defined(STRATA_HALO_Q4_BUILD)
+// Q8 gate and up for the resident Qwen4 geometry. One 512-thread block
+// computes a 32-row tile. Preserve the existing four-entry passes,
+// 32-lane accumulation and finite Q8_1 pack.
+template <bool Stream>
+__global__ void __launch_bounds__(512) halo_gate_stream(
+        const unsigned long long* __restrict__ ptr, const int* __restrict__ starts,
+        const int* __restrict__ groups, const int* __restrict__ token,
+        const block_q8_1* __restrict__ x, block_q8_1* __restrict__ out, size_t up_bytes) {
+    constexpr int NT=512, Columns=4, NW=NT/32;
+    static_assert(NW>=8 && 32%NW==0);
+    const int g=blockIdx.y;
+    if(g>=*groups)return;
+    const int first=starts[g], end=starts[g+1];
+    if(first>=end)return;
+    const int tid=threadIdx.x, lane=tid&31, wave=tid>>5;
+    const int off=(lane&3)*8, tile=lane>>2;
+    const auto* src=reinterpret_cast<const unsigned char*>(ptr[g]);
+    const auto* gate=reinterpret_cast<const block_q8_0*>(src);
+    const auto* up=reinterpret_cast<const block_q8_0*>(src+up_bytes);
+    __shared__ float packed[Columns][64];
+    __shared__ int stage_data[Columns*576];
+    const block_q8_1* stage=reinterpret_cast<const block_q8_1*>(stage_data);
+    for(int i=first;i<end;i+=Columns){
+        int count=min(Columns,end-i);
+        if(i>first)__syncthreads();
+        for(int j=0;j<count;j++){
+            const auto* v=reinterpret_cast<const int*>(x+token[i+j]*64);
+            for(int p=tid;p<576;p+=NT)stage_data[576*j+p]=v[p];
+        }
+        __syncthreads();
+        auto compute=[&](auto cols) {
+            constexpr int C=decltype(cols)::value;
+            const block_q8_1* vx[C];
+#pragma unroll
+            for(int j=0;j<C;++j)vx[j]=stage+j*64;
+#pragma unroll 1
+            for(int m=0;m<32/NW;m++){
+                const int i0=wave+m*NW*2;
+                const int i1=i0+NW;
+                const block_q8_0* w0=(i0<32?gate:up)+(blockIdx.x*32+(i0&31))*64;
+                const block_q8_0* w1=(i1<32?gate:up)+(blockIdx.x*32+(i1&31))*64;
+                float acc[2][C]={};
+#pragma unroll 4
+                for(int k=0;k<8;++k){
+                    const int b=tile+k*8;
+                    int a0[C],a1[C];float sx[C];
+#pragma unroll
+                    for(int j=0;j<C;++j) {
+                        const block_q8_1& h=vx[j][b];
+                        const int* v=reinterpret_cast<const int*>(h.qs+off);
+                        a0[j]=v[0];a1[j]=v[1];sx[j]=__low2float(h.ds);
+                    }
+#pragma unroll
+                    for(int r=0;r<2;++r){
+                        const block_q8_0& t=(r==0?w0:w1)[b];
+                        auto read_pair = [&](int pos) {
+                            if constexpr (Stream) {
+                                const auto* p = reinterpret_cast<const uint16_t*>(t.qs + off + pos);
+                                return int(unsigned(__builtin_nontemporal_load(p)) |
+                                            (unsigned(__builtin_nontemporal_load(p+1)) << 16));
+                            } else return get_int_b2(t.qs, (off + pos) / 4);
+                        };
+                        const int lo=read_pair(0), hi=read_pair(4);
+                        const float sw=__half2float(t.d);
+#pragma unroll
+                        for(int j=0;j<C;++j) {
+                            const int z=ggml_cuda_dp4a(hi,a1[j],ggml_cuda_dp4a(lo,a0[j],0));
+                            acc[r][j]=fmaf(sw*sx[j],float(z),acc[r][j]);
+                        }
+                    }
+                }
+#pragma unroll
+                for(int j=0;j<C;++j) {
+                    const float sa=warp_sum(acc[0][j]),sb=warp_sum(acc[1][j]);
+                    if(lane==0){packed[j][i0]=sa;packed[j][i1]=sb;}
+                }
+            }
+        };
+        switch(count) {
+            case 1:compute(std::integral_constant<int,1>{});break;
+            case 2:compute(std::integral_constant<int,2>{});break;
+            case 3:compute(std::integral_constant<int,3>{});break;
+            default:compute(std::integral_constant<int,4>{});break;
+        }
+        __syncthreads();
+        if(wave<count){
+            float a=packed[wave][lane],b=packed[wave][lane+32];
+            float v=(a/(1.0f+__expf(-a)))*b;
+            const float peak=warp_max(fabsf(v));
+            const float sum=warp_sum(v);
+            const float scale=q8_1_finite(peak/127.0f);
+            block_q8_1& dst=out[(i+wave)*16+blockIdx.x];
+            dst.qs[lane]=q8_1_quant(v,scale,peak);
+            if(!lane)dst.ds=q8_1_ds(scale,sum);
+        }
+    }
+}
+
 // Two output rows per Wave32. Four 8-value products for each lane,
 // followed by the same 8, 4, 2, 1 butterfly as the 16-lane release kernel.
-template<int NT, int ROWS>
+template<int NT, int ROWS, bool Stream = false>
 __global__ void __launch_bounds__(NT) halo_q8_register_down(
         const unsigned long long* __restrict__ ptr, const int* __restrict__ starts,
         const int* __restrict__ groups, const int* __restrict__ dest,
-        const block_q8_1* __restrict__ inputs, float* __restrict__ result, size_t offset) {
+        const block_q8_1* __restrict__ inputs, float* __restrict__ result, size_t offset,
+        unsigned* progress, unsigned marker) {
     static_assert(sizeof(block_q8_0)==34 && sizeof(block_q8_1)==36);
     constexpr int row_stride = NT / 16;
     static_assert(2048 % (ROWS * row_stride) == 0);
     const int g = blockIdx.y;
-    if (g >= *groups) return;
+    const int left = *groups - g;
+    if (left <= 0) return;
+    if (blockIdx.x == 0 && threadIdx.x == 0 && left <= 24 && progress)
+        atomicMax(progress, (marker << 8) | unsigned(64 - left));
+
     const int first = starts[g], last = starts[g+1];
     if (first >= last) return;
     const int lane = threadIdx.x & 15;
@@ -6998,8 +7104,20 @@ __global__ void __launch_bounds__(NT) halo_q8_register_down(
 #pragma unroll
         for(int k=0;k<4;++k) {
             const block_q8_0& w=base[(row+r*row_stride)*16+bl+4*k];
-            w0[r][k]=get_int_b2(w.qs, off/4); w1[r][k]=get_int_b2(w.qs, off/4 + 1);
-            wd[r][k]=__half2float(w.d);
+            if constexpr (Stream) {
+                // A streamed expert weight is used by all entries in its group
+                // immediately. Keep those bytes from displacing shared reads.
+                const auto* src = reinterpret_cast<const uint16_t*>(w.qs + off);
+                w0[r][k] = unsigned(__builtin_nontemporal_load(src)) |
+                            (unsigned(__builtin_nontemporal_load(src + 1)) << 16);
+                w1[r][k] = unsigned(__builtin_nontemporal_load(src + 2)) |
+                            (unsigned(__builtin_nontemporal_load(src + 3)) << 16);
+                const auto* scale = reinterpret_cast<const uint16_t*>(&w);
+                wd[r][k] = __half2float(__ushort_as_half(__builtin_nontemporal_load(scale)));
+            } else {
+                w0[r][k]=get_int_b2(w.qs, off/4); w1[r][k]=get_int_b2(w.qs, off/4 + 1);
+                wd[r][k]=__half2float(w.d);
+            }
         }
     }
     for(int j=first;j<last;++j) {
@@ -9397,7 +9515,23 @@ void native_expert_grouped(const NativeExpertLayout& L, const unsigned long long
 #endif
         if (nt512) {
             switch (L.gu_type) {
-                case 8:  STRATA_GU_FUSED_PDL_512(8); break;
+                case 8: {
+#if defined(__HIPCC__) && !defined(STRATA_HIP_GFX906) && defined(STRATA_HALO_Q4_BUILD)
+                    static const int short_gate = ::strata::core::halo_q4_sustained() ? 1 : 0;
+                    if (short_gate && active && L.n_embd == 2048 && L.n_ff == 512 &&
+                        L.gu_row == 2176 && (L.up_off & 1) == 0 &&
+                        L.tail_off == 0 && L.had_block == 0 && cap_entries <= 64 &&
+                        strata::core::halo_q4_fast()) {
+                        if (short_gate == 2)
+                            halo_gate_stream<true><<<gl, 512, 0, s>>>(grp_ptr, grp_start, n_groups, ent_tok, X, hq, L.up_off);
+                        else
+                            halo_gate_stream<false><<<gl, 512, 0, s>>>(grp_ptr, grp_start, n_groups, ent_tok, X, hq, L.up_off);
+                        break;
+                    }
+#endif
+                    STRATA_GU_FUSED_PDL_512(8);
+                    break;
+                }
                 case 10: STRATA_GU_FUSED_PDL_512(10); break;
                 case 11: STRATA_GU_FUSED_PDL_512(11); break;
                 case 12: STRATA_GU_FUSED_PDL_512(12); break;
@@ -9806,9 +9940,11 @@ void native_expert_grouped(const NativeExpertLayout& L, const unsigned long long
                 if (short_down && halo_sub512 && L.n_embd == 2048 && L.n_ff == 512 &&
                     L.d_row == 544 && (L.down_off & 1) == 0 && L.tail_off == 0 &&
                     L.had_block == 0 && cap_entries <= 64 && strata::core::halo_q4_fast()) {
+                    int base = 0;
+                    unsigned *signal = strata::core::warm::pulse(&base);
                     const dim3 grid(256, (unsigned) cap_groups);
                     halo_q8_register_down<64, 2><<<grid, 64, 0, s>>>(
-                        grp_ptr, grp_start, n_groups, ent_dst, hq, out, L.down_off);
+                        grp_ptr, grp_start, n_groups, ent_dst, hq, out, L.down_off, signal, base + 4);
                     break;
                 }
 #endif

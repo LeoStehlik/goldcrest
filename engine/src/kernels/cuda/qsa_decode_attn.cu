@@ -1,5 +1,9 @@
 #include "../../backends/cuda/native_bf16.cuh"
 #include "strata/core/dispatch_stats.hpp"
+#if defined(__HIPCC__) && !defined(STRATA_HIP_GFX906) && defined(STRATA_HALO_Q4_BUILD)
+#include "s26_tsum.cuh"
+#include "strata/core/halo_q4.hpp"
+#endif
 // src/kernels/cuda/qsa_decode_attn.cu - see include/strata/kernels/qsa_decode_attn.hpp.
 #include "strata/kernels/qsa_decode_attn.hpp"
 #include "strata/core/r9700_q4.hpp"
@@ -869,6 +873,124 @@ __global__ void __launch_bounds__(THREADS) attn_chunk_q8_v3_kernel(const float* 
 #pragma unroll
     for (int h = 0; h < G; ++h) part_acc[((size_t) slot * G + h) * HD + t] = acc[h];
 }
+#if defined(__HIPCC__) && !defined(STRATA_HIP_GFX906) && defined(STRATA_HALO_Q4_BUILD)
+// Int8 decode only. Stage V bytes beside K, then replay each column in cell order.
+template<int VEC,int UNROLL,int HSEL,int S>
+__global__ void __launch_bounds__(256) halo_int8_chunk(
+ const float* __restrict__ qs,QsaAttnPools p,const int32_t* __restrict__ ids,const int32_t* __restrict__ steps,int nh,int ps,float scale,
+ float* __restrict__ part,float* __restrict__ maxima,float* __restrict__ sums,int nc,int cap,long long stride){
+    static_assert(G==8 && HD==256 && CHUNK==64 && KV_Q8_GROUP==64);
+    constexpr int W=8;
+    const int cta=blockIdx.x,kv=blockIdx.y,z=blockIdx.z,t=threadIdx.x,warp=t>>5,lane=t&31;
+    const int slot=kv*nc+cta;
+    const int n=min(CHUNK,steps[z*kStepCount+kStepWidth]-cta*CHUNK);
+    part+=z*stride+slot*G*HD;
+    sums+=z*stride+slot*G;
+    maxima+=z*stride+slot*G;
+    if(n<=0){
+        if(t<G){maxima[t]=-FLT_MAX;sums[t]=0;}
+        return;
+    }
+    qs+=((size_t)z*nh+kv)*G*HD;
+    ids+=z*cap+cta*CHUNK;
+    __shared__ int row[CHUNK];
+    __shared__ __align__(16) float prob[CHUNK][G];
+    __shared__ uint2 vb[CHUNK][32];
+    __shared__ float mul[CHUNK][4];
+    __shared__ unsigned invalid[2];
+    if(t<64){
+        int r=-1;
+        if(t<n){
+            const int c=ids[t];
+            const int page=ps==4?p.page_table[c>>2]:p.page_table[c/ps];
+            if(page>=0)r=(page*nh+kv)*ps+(ps==4?(c&3):(c%ps));
+        }
+        row[t]=r;
+        unsigned miss=__ballot(r<0);
+        if(!lane)invalid[warp]=miss;
+    }
+    float qr[8][8];
+    __shared__ float lq[S?8:1][HD];
+    if constexpr(S){
+#pragma unroll
+        for(int h=0;h<8;h++)lq[h][t]=qs[h*HD+t];
+        __syncthreads();
+    }
+#pragma unroll
+    for(int h=0;h<8;h++)__builtin_memcpy(qr[h],(S?lq[h]:qs+h*256)+lane*8,32);
+    __syncthreads();
+#pragma unroll UNROLL
+    for(int it=0;it<8;it++){
+        int i=it*W+warp;
+        const int rr=row[i],r=max(0,rr);
+        float k[8]={};
+        if(rr>=0){
+            load8<1>(p,false,r,lane*8,k);
+            vb[i][lane]=reinterpret_cast<const uint2*>(p.v_q+size_t(r)*256)[lane];
+            if(lane<4)mul[i][lane]=__half2float(__ushort_as_half(p.v_scale[size_t(r)*4+lane]));
+        }else{
+            vb[i][lane]={0u,0u};if(lane<4)mul[i][lane]=0;
+        }
+        float a[8]={};
+#pragma unroll
+        for(int h=0;h<8;h++)a[h]=k[0]*qr[h][0]+k[1]*qr[h][1]+k[2]*qr[h][2]+k[3]*qr[h][3]+k[4]*qr[h][4]+k[5]*qr[h][5]+k[6]*qr[h][6]+k[7]*qr[h][7];
+        float f=s26ts::tsum<8>(a,lane);
+        if(!(lane&3))prob[i][lane>>2]=rr<0?-FLT_MAX:f*scale;
+    }
+    __syncthreads();
+    float a=prob[lane][warp],b=prob[lane+32][warp];
+    float m=warp_max(fmaxf(a,b));
+    float l=row[lane]<0?0:__expf(a-m),r=row[lane+32]<0?0:__expf(b-m);
+    prob[lane][warp]=l;prob[lane+32][warp]=r;
+    float sum=s26ts::tplain<16>(l+r);
+    if(!lane){maxima[warp]=m;sums[warp]=sum;}
+    __syncthreads();
+    constexpr int L=HSEL, H=8/L;
+    const int d=(t%(256/L))*L,h0=(t/(256/L))*H;
+    float acc[H][L]={};
+    if((invalid[0]|invalid[1])==0){
+#pragma unroll 1
+    for(int j=0;j<64;j+=VEC){
+        float v[VEC][L];
+#pragma unroll
+        for(int o=0;o<VEC;o++){
+            int i=j+o;
+            auto* val=reinterpret_cast<const int8_t*>(vb[i]);
+            float sc=mul[i][d>>6];
+            int8_t bytes[L];__builtin_memcpy(bytes,val+d,L);
+#pragma unroll
+            for(int u=0;u<L;u++)v[o][u]=float(bytes[u])*sc;
+        }
+#pragma unroll
+        for(int o=0;o<VEC;o++){
+
+            float e[H];__builtin_memcpy(e,prob[j+o]+h0,4*H);
+#pragma unroll
+            for(int h=0;h<H;h++){
+#pragma unroll
+                for(int u=0;u<L;++u)acc[h][u]=fmaf(e[h],v[o][u],acc[h][u]);
+            }
+        }
+    }
+    }else{
+#pragma unroll 1
+        for(int i=0;i<n;++i){
+            if(row[i]<0)continue;
+            auto* val=reinterpret_cast<const int8_t*>(vb[i]);
+            float sc=mul[i][d>>6];
+            float e[H];__builtin_memcpy(e,prob[i]+h0,4*H);
+#pragma unroll
+            for(int h=0;h<H;h++){
+#pragma unroll
+                for(int u=0;u<L;u++)acc[h][u]=fmaf(e[h],float(val[d+u])*sc,acc[h][u]);
+            }
+        }
+    }
+#pragma unroll
+    for(int h=0;h<H;h++)__builtin_memcpy(part+(h0+h)*HD+d,acc[h],4*L);
+}
+
+#endif
 bool attn_v3_on() {
 #if defined(__HIPCC__)
     // Wave32 is opt-in. Accept exactly "1" so an empty or malformed override
@@ -2978,6 +3100,12 @@ void launch_chunks_batch(const float* q, const QsaAttnPools& pools, const int32_
 #if defined(__HIPCC__) && !defined(STRATA_HIP_GFX906)
     // Wave32 HIP: opt-in only, STRATA_ATTN_V3=1 (here it also overrides STRATA_ATTN_LANECELL=1, e.g. from
     // STRATA_GFX11_DEFAULTS).  Unset: upstream's HIP path below.  (the parity harness names its kernel: never the environment)
+#if defined(STRATA_HALO_Q4_BUILD)
+    if (kernel < 0 && kv_mode==1 && n_q<=8 && s.n_head_kv==2 && s.page_size==4 && cap<=2052 &&
+        attn_v3_on() && strata::core::halo_q4_dflash2() && strata::core::halo_q4_fast() && ::strata::core::halo_q4_sustained()) {
+        halo_int8_chunk<8,2,4,0><<<grid,256,0,st>>>(q,pools,ids,steps,2,4,scale,part_acc,part_m,part_l,n_chunks,(int)cap,stride);
+    } else
+#endif
     if (kernel < 0 && kv_mode == 1 && attn_v3_on())
         launch_pdl(attn_chunk_q8_v3_kernel, grid, dim3(THREADS), 0, st, q, pools, ids, steps, (int) s.n_head_kv,
                    (int) s.page_size, scale, part_acc, part_m, part_l, n_chunks, (int) cap, stride);

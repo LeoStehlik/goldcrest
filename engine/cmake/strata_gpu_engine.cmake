@@ -114,6 +114,9 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
   if(STRATA_ENABLE_HIP)
     target_sources(strata_kernels PRIVATE
       src/kernels/cuda/nvfp4_decode_sm120_absent.cpp
+      src/kernels/hip/gold_reader.cu
+      src/kernels/hip/gold_split.cu
+      src/kernels/hip/halopick.cu
       src/kernels/hip/hip_unsloth_wmma.cu
       src/kernels/hip/hip_unsloth_dp4a.cu)
   endif()

@@ -8700,7 +8700,7 @@ __global__ void __launch_bounds__(512, 1) gr_up_q8_r97_kernel(GrContigR97 g, int
 // workgroup zero publishes the per-token results. No other group reads
 // those stores. Keep the two 1024-column sums and the four streams in
 // their original order, including rounding before the last reduction.
-template <int T>
+template <int T, bool EarlyUpdate = false>
 __global__ void __launch_bounds__(512) halo_gr_mid_up(
         GrContigR97 v, const float* __restrict__ part, const float* __restrict__ ssg) {
     constexpr int P = s26ts::pow2_ceil(T);
@@ -8751,6 +8751,25 @@ __global__ void __launch_bounds__(512) halo_gr_mid_up(
         vec[k][0] = *reinterpret_cast<const float4*>(&lo[k][4 * lane]);
         vec[k][1] = *reinterpret_cast<const float4*>(&lo[k][4 * lane + 128]);
     }
+    // The down kernel has finished reading the old residual. Each warp
+    // below owns a separate 32-column segment of the updated residual.
+    // In particular, R and R_out can point at the same storage.
+    float prior[HC];
+    auto update = [&] {
+        if (warp >= T) return;
+        const float bo = a.apply ? a.bo_prev[warp * N + d0 + lane] : 0.f;
+#pragma unroll
+        for (int c = 0; c < HC; ++c) {
+            const int i = c * N + d0 + lane;
+            float rv = a.R[warp * D + i];
+            if (a.apply) {
+                rv = fmaf(bo, 2.0f * sigmoidf_(a.inj_prev[warp * HC + c] / (float) HC), rv);
+                a.R_out[warp * D + i] = rv;
+            }
+            prior[c] = rv * a.w_norm[i];
+        }
+    };
+    if constexpr (EarlyUpdate) update();
     // Read a pair of rows per wave. Keep the original eight FMA steps,
     // transposing the independent sums across the wave after the products.
     struct Pack { uint32_t q; float d; };
@@ -8793,17 +8812,11 @@ __global__ void __launch_bounds__(512) halo_gr_mid_up(
     }
     __syncthreads();
     if (warp >= T) return;
-    const float bo = a.apply ? a.bo_prev[warp * N + d0 + lane] : 0.f;
+    if constexpr (!EarlyUpdate) update();
     float sum = 0.f;
 #pragma unroll
     for (int c = 0; c < HC; ++c) {
-        const int i = c * N + d0 + lane;
-        float rv = a.R[warp * D + i];
-        if (a.apply) {
-            rv = fmaf(bo, 2.0f * sigmoidf_(a.inj_prev[warp * HC + c] / (float) HC), rv);
-            a.R_out[warp * D + i] = rv;
-        }
-        float product = rv * a.w_norm[i] * rs[warp][c] * sigmoidf_(gate[warp][c][lane]);
+        float product = prior[c] * rs[warp][c] * sigmoidf_(gate[warp][c][lane]);
         // Match the rounded product in the original shared-memory handoff.
         asm volatile("" : "+v"(product));
         sum += product;
@@ -8822,16 +8835,127 @@ __global__ void __launch_bounds__(512) halo_gr_mid_up(
 }
 #endif
 
+#if defined(STRATA_HALO_Q4_BUILD)
+// Load an entire stream half once. Preserve all FP32 dots, sums and downstream scaling.
+template<int T, int Rows, int Unroll, int Order, bool Early>
+__global__ void __launch_bounds__(256) halo_input_down(GrContigR97 g,
+          float* __restrict__ part, float* __restrict__ ssg_w) {
+    constexpr int P=pow2_ceil(T);
+    constexpr int Tiles=LR/(WARPS*Rows), K=1024;
+    __shared__ __align__(16) float xs[T][K];
+    const int t=threadIdx.x, lane=t&31, warp=t>>5, kc=blockIdx.y,c=kc>>1;
+    const int tile=blockIdx.x;
+    const bool inj=tile==Tiles;
+    const int sub=lane&7, bl=lane>>3;
+    const int tk=tsum_token<P>(lane);
+    const bool owner=lane==tsum_lane<P>(tk)&&tk<T;
+    const bool apply=g.a0.apply;
+    const int col=kc*K+4*t;
+    const int row0=inj ? warp : (tile*Rows*8+warp);
+    const auto& a=g.a0;
+    const uint8_t* wb=inj?a.q8_inject:a.q8_down;
+    const bool active=!inj || (warp<4 && g.has_inj);
+    const uint8_t* row_base=active && wb?wb+(size_t)row0*(D/32)*Q8B+kc*(K/32)*Q8B:nullptr;
+    float ss[P]={};
+    uint32_t word[Rows][8]; uint16_t scale[Rows][8];
+    if constexpr (Early) {
+        if (row_base) {
+#pragma unroll
+            for(int j=0;j<Rows;++j) if(!inj || j==0) {
+#pragma unroll
+                for(int s=0;s<8;++s) {
+                    const uint8_t* v=row_base+j*WARPS*(D/32)*Q8B+(4*s+bl)*Q8B;
+                    word[j][s]=gr_r97_ld32_u(v+2+4*sub);scale[j][s]=q8_ld16(v);
+                }
+            }
+        }
+    }
+    const float4 gn=*reinterpret_cast<const float4*>(a.w_norm+col);
+#pragma unroll
+    for(int k=0;k<T;++k) {
+        float4 r=*reinterpret_cast<const float4*>(a.R+k*D+col);
+        if(apply){
+            const float gw=2.0f*sigmoidf_(a.inj_prev[k*HC+c]/(float)HC);
+            const float4 b=*reinterpret_cast<const float4*>(a.bo_prev+k*N+col-c*N);
+            r.x=fmaf(b.x,gw,r.x);r.y=fmaf(b.y,gw,r.y);
+            r.z=fmaf(b.z,gw,r.z);r.w=fmaf(b.w,gw,r.w);
+        }
+        if(inj)ss[k]+=r.x*r.x+r.y*r.y+r.z*r.z+r.w*r.w;
+        *reinterpret_cast<float4*>(xs[k]+4*t)=make_float4(r.x*gn.x,r.y*gn.y,r.z*gn.z,r.w*gn.w);
+    }
+    if(inj){
+        const float u=tsum<P>(ss,lane);
+        if(owner)ssg_w[(tk*Q8_NKC+kc)*WARPS+warp]=u;
+    }
+    __syncthreads();
+    if (!active) return;
+    float acc[Rows][P]={};
+#pragma unroll Unroll
+    for(int s=0;s<8;++s){
+        const int offset=128*s+bl*32+4*sub;
+        float4 x[T];
+        if constexpr(Order==1){
+#pragma unroll
+            for(int k=0;k<T;++k)x[k]=*reinterpret_cast<const float4*>(xs[k]+offset);
+        }
+#pragma unroll
+        for(int j=0;j<Rows;++j) if(!inj||j==0){
+            float4 w;
+            if(inj&&!wb){
+                const uint2 b=*reinterpret_cast<const uint2*>(a.w_inject+row0*D+kc*K+offset);
+                w=make_float4(__uint_as_float(b.x<<16),__uint_as_float(b.x&0xffff0000u),
+                              __uint_as_float(b.y<<16),__uint_as_float(b.y&0xffff0000u));
+            } else if constexpr(Early){
+                w=q8_four(word[j][s],q8_half(scale[j][s]));
+            } else {
+                const uint8_t* v=row_base+j*WARPS*(D/32)*Q8B+(4*s+bl)*Q8B;
+                w=q8_four(gr_r97_ld32_u(v+2+4*sub),q8_half(q8_ld16(v)));
+            }
+            if constexpr(Order==0) {
+                gr_r97_fma4_lds<0,T,K>(acc[j],w,xs,offset);
+                gr_r97_fma4_lds<4,T,K>(acc[j],w,xs,offset);
+            } else {
+#pragma unroll
+                for(int k=0;k<T;++k){
+                    auto& q=acc[j][k];
+                    q=fmaf(x[k].x,w.x,q); q=fmaf(x[k].y,w.y,q); q=fmaf(x[k].z,w.z,q); q=fmaf(x[k].w,w.w,q);
+                }
+            }
+        }
+    }
+#pragma unroll
+    for(int j=0;j<Rows;++j) if(!inj||j==0) {
+        const float r=tsum<P>(acc[j],lane);
+        if(owner)part[(tk*Q8_NKC+kc)*PR+(inj ? LR+warp : row0+8*j)]=r;
+    }
+}
+
+#endif
 template <int T>
 static void launch_gr_q8_r97_t(const GrContigR97& g, float* part, float* ssg_w, cudaStream_t st,
                                unsigned long long* stamp_buf, int stamp_i0) {
     if (stamp_buf) gpu_stamp(stamp_buf, stamp_i0, (void*) st);
-    gr_down_q8_r97_kernel<T><<<dim3(LR / (WARPS * 2) + 1, Q8_NKC), THREADS, 0, st>>>(g, part, ssg_w);
+    bool down_ready = false;
+#if defined(STRATA_HALO_Q4_BUILD)
+    if constexpr(kR97GrGeom && T<=4) {
+        static const bool optimize = ::strata::core::halo_q4_sustained();
+        if (optimize && !stamp_buf && strata::core::halo_q4_dflash2() && strata::core::halo_q4_fast()) {
+            halo_input_down<T,2,1,1,false><<<dim3(17,8),256,0,st>>>(g, part, ssg_w);
+            down_ready=true;
+        }
+    }
+#endif
+    if (!down_ready)
+        gr_down_q8_r97_kernel<T><<<dim3(LR / (WARPS * 2) + 1, Q8_NKC), THREADS, 0, st>>>(g, part, ssg_w);
 #if defined(STRATA_HALO_Q4_BUILD)
     if constexpr (kR97GrGeom && T <= 8) {
         static const bool fold = strata::core::halo_q4_dflash2();
         if (fold && !stamp_buf && strata::core::halo_q4_fast()) {
-            halo_gr_mid_up<T><<<N / 32, 512, 0, st>>>(g, part, ssg_w);
+            static const bool early_update = ::strata::core::halo_q4_sustained();
+            if (early_update)
+                halo_gr_mid_up<T, true><<<N / 32, 512, 0, st>>>(g, part, ssg_w);
+            else
+                halo_gr_mid_up<T><<<N / 32, 512, 0, st>>>(g, part, ssg_w);
             return;
         }
     }

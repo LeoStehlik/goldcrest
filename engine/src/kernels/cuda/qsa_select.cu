@@ -1653,6 +1653,116 @@ __device__ __forceinline__ int block_excl_scan(int v, int* s_warp, int& total) {
 }
 
 #if defined(STRATA_HALO_Q4_BUILD) && defined(__HIPCC__)
+// Decode only. Each wave owns adjacent rows in the score table. Resolve a weighted
+// threshold using the same ordered FP32 keys, then emit the cells in ascending order.
+template<int NT, int RAD, int BANKS, int KEYMODE>
+__global__ void __launch_bounds__(NT) halo_rank_cells(const float* __restrict__ scores, const int32_t* __restrict__ steps,
+        int64_t max_blocks, int64_t cap, int32_t* __restrict__ ids) {
+    constexpr int NB=1<<RAD, NW=NT/32;
+    const int qi=blockIdx.x, t=threadIdx.x, lane=t&31, wave=t>>5;
+    const auto* meta=steps+qi*kStepCount;
+    const int len=meta[kStepNKv],width=meta[kStepWidth],last=meta[kStepNBid],nb=(len+3)>>2;
+    int32_t* out=ids+qi*cap;
+    if(len<=width){
+        for(int i=t;i<len;i+=NT)out[i]=i;
+        return;
+    }
+    const auto* row=scores+qi*max_blocks;
+    __shared__ int hist[BANKS*NB],count[32],skip,bucket,pop,eqsum[32];
+    const int per=(nb+NT-1)/NT;
+    unsigned prefix=0, mask=0;
+    int higher=0;
+    const int origin=32*per*wave+lane;
+    auto read=[&](int i) { return order_key(row[i]); };
+    auto inclusive=[&](int x){
+#pragma unroll
+        for(int b=1;b<32;b*=2){const int v=__shfl_up(x,b);if(lane>=b)x+=v;}
+        return x;
+    };
+    constexpr int TILE=KEYMODE?KEYMODE:1;
+    unsigned reg[TILE];
+    if constexpr(KEYMODE>0) {
+#pragma unroll
+        for(int j=0;j<TILE;++j)if(origin+j*32<nb&&j<per)reg[j]=read(origin+j*32);
+    }
+    for(int bits=32;bits>0;bits-=RAD){
+        const int shift=max(0,bits-RAD);
+        for(int j=t;j<BANKS*NB;j+=NT)hist[j]=0;
+        __syncthreads();
+        auto put=[&](int b,unsigned key){
+            if((key&mask)==prefix){
+                const int dig=(~key>>shift)&(NB-1);
+                atomicAdd(hist+(wave%BANKS)*NB+dig,b<last?4:len-last*4);
+            }
+        };
+        if constexpr(KEYMODE>0){
+#pragma unroll
+            for(int j=0;j<TILE;j++)if(origin+j*32<nb&&j<per)put(origin+j*32,reg[j]);
+            if (per>TILE)for(int j=TILE;j<per;++j){int b=origin+j*32;if(b<nb)put(b,read(b));}
+        }else {
+            for(int b=t;b<nb;b+=NT)put(b,read(b));
+        }
+        __syncthreads();
+        int n=0,x=0;
+        if(t<NB){
+#pragma unroll
+            for(int j=0;j<BANKS;j++)n+=hist[j*NB+t];
+            x=inclusive(n);
+            if(lane==31)count[wave]=x;
+        }
+        __syncthreads();
+        if(t<NB){
+#pragma unroll
+            for(int j=0;j<NB/32-1;j++) if(j<wave)x+=count[j];
+            if (higher+x>=width && higher+x-n<width) {
+                skip=higher+x-n;bucket=NB-1-t;pop=n;
+            }
+        }
+        __syncthreads();
+        higher=skip;prefix|=unsigned(bucket)<<shift;mask|=unsigned(NB-1)<<shift;
+        const bool done=pop<=4||pop+higher==width;
+        __syncthreads();
+        if(done)break;
+    }
+    auto get=[&](int j) {
+        if constexpr(KEYMODE>0) if(j<TILE) return reg[j]&mask;
+        return read(origin+j*32)&mask;
+    };
+    int high=0,same=0;
+    for(int j=0;j<per;++j){
+        if(origin+j*32<nb){
+            unsigned k=get(j);
+            high+=k>prefix;
+            same+=k==prefix;
+        }
+    }
+#pragma unroll
+    for(int b=1;b<32;b*=2){high+=__shfl_xor(high,b);same+=__shfl_xor(same,b);}
+    if(lane==0){count[wave]=high;eqsum[wave]=same;}
+    __syncthreads();
+    high=lane<wave?count[lane]:0;same=lane<wave?eqsum[lane]:0;
+#pragma unroll
+    for(int b=1;b<32;b*=2){high+=__shfl_xor(high,b);same+=__shfl_xor(same,b);}
+    const int need=width-higher;
+    for(int j=0;j<per;++j){
+        const int b=origin+32*j;
+        unsigned k=b<nb?get(j):0;
+        unsigned a=(unsigned)__ballot(b<nb&&k>prefix),z=(unsigned)__ballot(b<nb&&k==prefix);
+        if(a|z){
+            if (b<nb&&k>=prefix){
+                unsigned prior=(1u<<lane)-1;
+                int eq=4*(same+__popc(z&prior));
+                int pos=4*(high+__popc(a&prior))+min(eq,need);
+                int n=min(4,len-4*b);
+                if(k==prefix)n=min(n,need-eq);
+#pragma unroll
+                for(int c=0;c<4;++c)if(c<n)out[pos+c]=b*4+c;
+            }
+            high+=__popc(a);same+=__popc(z);
+        }
+    }
+}
+
 template <int NT, int PER, int BANKS, int STOP>
 __global__ void __launch_bounds__(NT) halo_ordered_cells(const float* __restrict__ scores, const int32_t* __restrict__ steps,
                                                          int64_t max_blocks, int64_t cap, int32_t* __restrict__ ids) {
@@ -2650,9 +2760,78 @@ __global__ void __launch_bounds__(B) halo_index_kernel(const float4* __restrict_
     }
 }
 
+// Joint head and token reduction, still high-bit first.
+// The first two butterfly stages separate heads, then the next
+// log2(P) stages separate queries. The lane for head 0, token i
+// is i*(8/P). Keep the original FMA order for the two head parities.
+template <int T>
+__global__ void __launch_bounds__(128) halo_index_joint(const float4* __restrict__ pooled,
+    const float4* __restrict__ tail, const float4* __restrict__ query,
+    const int* __restrict__ steps,int max_blocks,float* __restrict__ output) {
+    static_assert(IDX_HEADS==4 && IDX_DIM==128 && R==4);
+    constexpr int heads=4,lanes=32,warps=128/lanes;
+    constexpr int P=s26ts::pow2_ceil(T);
+    const int lane=threadIdx.x&31;
+    const int begin=blockIdx.x*warps+(threadIdx.x>>5);
+    int high=0,bid[T];
+#pragma unroll
+    for(int i=0;i<T;i++){
+        bid[i]=steps[i*kStepCount+kStepNBid];
+        high=max(high,bid[i]);
+    }
+    high=min(high,max_blocks-1);
+    if(begin>high)return;
+    const int slot=(lane/(8/P))&(P-1);
+    const int* step=steps+min(T-1,slot)*kStepCount;
+    const int end=step[kStepNBid],extra=step[kStepNKv]&3;
+    float4 qr[T][heads];
+#pragma unroll
+    for(int i=0;i<T;i++){
+#pragma unroll
+        for(int h=0;h<heads;h++)qr[i][h]=query[(i*heads+h)*lanes+lane];
+    }
+    const int stride=gridDim.x*warps;
+#pragma unroll 1
+    for(int b=begin;b<=high;b+=stride){
+        const float4 key=pooled[b*lanes+lane];
+        float partial[4*P]={};
+#pragma unroll
+        for(int i=0;i<T;i++){
+            float4 k=key;
+            if(b==bid[i])k=tail[lane];
+#pragma unroll
+            for(int h=0;h<heads;h++){
+                const float4 q=qr[i][h];
+                float d=(h&1)? k.y*q.y:k.x*q.x;
+                asm volatile("" : "+v"(d));
+                d=(h&1)?fmaf(k.x,q.x,d):fmaf(k.y,q.y,d);
+                d=fmaf(k.z,q.z,d);
+                partial[h*P+i]=fmaf(k.w,q.w,d);
+            }
+        }
+        float d=s26ts::tsum<4*P>(partial,lane);
+        d=d>0.0f?d:0.0f;
+        const float h1=s26ts::xmov<8>(d);
+        const float h2=s26ts::xmov<16>(d);
+        const float h3=s26ts::xmov<8>(h2);
+        float score=d+h1+h2+h3;
+        if(lane<8 && !(lane%(8/P)) && slot<T && b<=end){
+            if(b==end && extra)score+=1e9f;
+            output[slot*max_blocks+b]=score;
+        }
+    }
+}
+
 template <int T>
 static void halo_index_launch(const float* pooled, const float* dead, const float* q_idx, const int32_t* steps,
                               int max_blocks, float* scores, cudaStream_t stream) {
+    static const bool joint = ::strata::core::halo_q4_sustained();
+    if (joint) {
+        halo_index_joint<T><<<2048, 128, 0, stream>>>(
+            reinterpret_cast<const float4*>(pooled), reinterpret_cast<const float4*>(dead),
+            reinterpret_cast<const float4*>(q_idx), steps, max_blocks, scores);
+        return;
+    }
     constexpr int threads = T >= 7 ? 128 : 256;
     halo_index_kernel<T, threads><<<65536 / threads, threads, 0, stream>>>(
         reinterpret_cast<const float4*>(pooled), reinterpret_cast<const float4*>(dead),
@@ -5359,6 +5538,15 @@ void qsa_block_topk(const ::strata::operations::SelectorOp& dispatch_policy, con
     const int64_t fit = (int64_t) TK_T * (counted ? TK_PER_MAX : TK_PER);
 #if defined(__HIPCC__)
 #if defined(STRATA_HALO_Q4_BUILD)
+    static const int use_rank = ::strata::core::halo_q4_sustained() ? 1 : 0;
+    if (use_rank && !old && !counted && nq <= 8 && s.idx_block == 4 && max_blocks > 0 && max_blocks <= 65538 &&
+        cap >= qsa_selection_width(kTopkMaxCells, s) && qsa_halo_mode() && ::strata::core::halo_q4_dflash2()) {
+        halo_rank_cells<1024, 8, 8, 8>
+            <<<(unsigned)nq, 1024, 0, (cudaStream_t)stream>>>(scores, steps, max_blocks, cap, ids);
+        const cudaError_t e = cudaGetLastError();
+        if (e != cudaSuccess) { std::fprintf(stderr, "qsa_block_topk (rank) %s\\n", cudaGetErrorString(e)); std::exit(1); }
+        return;
+    }
     if (!old && counted && nq >= 128 && s.idx_block == 4 && cap >= qsa_selection_width(kTopkMaxCells, s) && reach <= 8192 &&
         (dispatch_policy.min_blocks < 0 || dispatch_policy.min_blocks == 4096) && qsa_halo_mode() &&
         ::strata::core::halo_q4_wide()) {
@@ -5610,6 +5798,18 @@ void qsa_block_topk_long(const float* scores, const int32_t* steps, int64_t nq, 
 #if STRATA_SELECT_LONG_BUILT
     // several CTAs per query through the caller's scratch (decode calls: no active count, a few queries)
     static const bool old = std::getenv("STRATA_TOPK_OLD") != nullptr;
+#if defined(STRATA_HALO_Q4_BUILD) && defined(__HIPCC__)
+    static const int long_rank = ::strata::core::halo_q4_sustained() ? 1 : 0;
+    if (long_rank && nq > 0 && nq <= 8 && active_blocks <= 0 && !old && s.idx_block == R && max_blocks > 0 &&
+        max_blocks <= 65538 && cap >= qsa_selection_width(kTopkMaxCells, s) && qsa_halo_mode() &&
+        ::strata::core::halo_q4_dflash2()) {
+        halo_rank_cells<1024, 8, 8, 32>
+            <<<(unsigned)nq, 1024, 0, (cudaStream_t)stream>>>(scores, steps, max_blocks, cap, ids);
+        const cudaError_t e = cudaGetLastError();
+        if (e != cudaSuccess) { std::fprintf(stderr, "qsa_block_topk_long (rank) %s\\n", cudaGetErrorString(e)); std::exit(1); }
+        return;
+    }
+#endif
     if (nq > 0 && multi_scratch != nullptr && !old && active_blocks <= 0 && nq <= MT_MAXQ && s.idx_block == R &&
         cap >= qsa_selection_width(kTopkMaxCells, s)) {
         const int mode = topk_multi_mode();

@@ -26,6 +26,9 @@
 #include "strata/kernels/hip_unsloth_dp4a.hpp"
 #endif
 
+#if defined(STRATA_HALO_Q4_BUILD)
+namespace strata::core::warm { unsigned *pulse(int*); }
+#endif
 namespace strata::kernels {
 
 bool rdna_q6k_enabled();
@@ -388,8 +391,14 @@ __device__ __forceinline__ float halo_columns(float* r, int lane) {
 
 template <int T>
 __global__ void __launch_bounds__(32) halo_q80_columns_kernel(
-    const Q80* __restrict__ w, const Q81* __restrict__ x, float* __restrict__ y, int nb, int n) {
+    const Q80* __restrict__ w, const Q81* __restrict__ x, float* __restrict__ y, int nb, int n, unsigned* progress, unsigned marker, int trigger) {
     const int row = blockIdx.x, lane = threadIdx.x;
+    // Only the assigned row publishes the stage. A layer with attention can
+    // have a different trigger distance from one using the recurrent path.
+    if (progress && !(row&63) && !lane && trigger>=0) {
+        const unsigned j=1u+((marker&12u)==12u ? 2u:0u)+(marker&1u);
+        if (row==progress[j]) atomicMax(progress,marker<<8);
+    }
     const int block = lane >> 2, offset = (lane & 3) * 8;
     const Q80* wp = w + (size_t) row * nb;
     constexpr int P = s26ts::pow2_ceil(T);
@@ -425,7 +434,16 @@ bool halo_q80_columns(const Q80* w, const Q81* x, float* y, int in, int out, int
     if (!on || !strata::core::halo_q4_fast() ||
         !((in == 2048 && (out == 4096 || out == 8192 || out == 512)) ||
           (out == 2048 && (in == 4096 || in == 512)))) return false;
-#define HALO_COLS(N) case N: halo_q80_columns_kernel<N><<<out, 32, 0, s>>>(w, x, y, in / 32, out); break
+    unsigned* dest=nullptr;
+    int base=0,marker=0,trigger=-1;
+#if defined(STRATA_HALO_Q4_BUILD)
+    if(in==2048 && out==8192){
+        dest=strata::core::warm::pulse(&base); marker=base+2; trigger=out-1024;
+    }else if(in==4096 && out==2048){
+        dest=strata::core::warm::pulse(&base); marker=base+3; trigger=out-256;
+    }
+#endif
+#define HALO_COLS(N) case N: halo_q80_columns_kernel<N><<<out, 32, 0, s>>>(w, x, y, in / 32, out, dest, marker, trigger); break
     switch (t) {
         HALO_COLS(1); HALO_COLS(2); HALO_COLS(3); HALO_COLS(4);
         HALO_COLS(5); HALO_COLS(6); HALO_COLS(7); HALO_COLS(8);

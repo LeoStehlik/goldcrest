@@ -33490,7 +33490,7 @@ int main(int argc, char** argv) {
                             : srv_dink.choose_tree16_T(srv_tree16, tree_cap, sam_fast_skip_round ? (df2.sparse_kv_enabled() ? 1.48 : 1.25) : 0.0);
 #endif  // STRATA_RTX30_CUDA
                         if (halo_window.enabled && !from_sfx && !sam_fast_skip_round) {
-                            T_tree = halo_window.choose(srv_tree16.reach + 1, std::min(tree_cap, srv_tree16.T), srv_tree16.parent);
+                            T_tree = halo_window.choose(srv_tree16.reach + 1, std::min(tree_cap, srv_tree16.T), srv_tree16.parent, srv_tree16.tok);
                             if (T_tree == 1) T = 1;
                         }
                         if (halo_nodes) {

@@ -1,3 +1,6 @@
+#if defined(STRATA_HALO_Q4_BUILD) && defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906)
+#include "strata/kernels/halo_history.hpp"
+#endif
 #if defined(STRATA_PAIRED_Q8_BUILD) && STRATA_VERIFY_MAX_T == 32 && !defined(STRATA_USE_HIP) && !defined(STRATA_GPU_METAL)
 #include "strata/execution/runtime_policy.hpp"
 #include "../backends/cuda/provider.hpp"
@@ -215,6 +218,23 @@ bool window_taps(void* w, const std::vector<int>& layers, const float** tap_dev,
 namespace strata::kernels { bool set_halo_read_original(bool on); }
 #endif
 
+#if defined(STRATA_USE_HIP) && defined(STRATA_HALO_Q4_BUILD)
+namespace strata::core::warm {
+void setup(const void*, const WeightTable&);
+void begin(void*);
+void ready(int);
+void end(void*);
+void slot(int);
+void release_reader(const void*);
+void release_split(const void*);
+void prepare_split(const void*,const uint8_t*,int64_t,int64_t,const uint64_t*,const int32_t*,bool);
+bool split_pass(const void*,const uint8_t*,const unsigned long long*,const int*,const int*,const int*,
+                const int*,int,const void*,void*,float*,void*);
+}
+#define GC_RX(action) do{ if(read_ahead) warm::action; }while(0)
+#else
+#define GC_RX(action) do {} while(0)
+#endif
 namespace strata::core {
 namespace {
 
@@ -923,6 +943,10 @@ void Verifier::diag(std::FILE* f) const {
 
 
 Verifier::~Verifier() {
+#if defined(STRATA_USE_HIP) && defined(STRATA_HALO_Q4_BUILD) && !defined(STRATA_HIP_GFX906)
+    warm::release_reader(this);
+    warm::release_split(this);
+#endif
 #if defined(STRATA_GPU_METAL)
     strata::metal_engine::window_destroy(metal_);
     metal_ = nullptr;
@@ -1305,6 +1329,10 @@ bool Verifier::init(const WeightTable& wt, const ModelGeometry& g, SessionState&
     wt_ = &wt;
     g_ = &g;
     ss_ = &ss;
+#if defined(STRATA_USE_HIP) && defined(STRATA_HALO_Q4_BUILD) && !defined(STRATA_HIP_GFX906)
+    warm::release_reader(this);
+    warm::release_split(this);
+#endif
     hits_ = hits;
     head_ = head;
     max_t_ = max_t;
@@ -1787,6 +1815,10 @@ bool Verifier::init(const WeightTable& wt, const ModelGeometry& g, SessionState&
     Bump real;
     real.base = (uint8_t*) arena_;
     carve(real);
+#if defined(STRATA_HALO_Q4_BUILD) && defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906)
+    if (gdn_delta_L_ && !ss.meta_only && !split_ && ss.gdn_ord0 == 0 && ss.gdn_alloc == 30 &&
+        strata::kernels::halo_history_limit() && !ss.init_gdn_deferred(g, device_, err)) return false;
+#endif
     {
         const int32_t one = 1;
         if (cudaMemcpy(one_, &one, sizeof one, cudaMemcpyHostToDevice) != cudaSuccess) {
@@ -2270,6 +2302,7 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
     using namespace strata::kernels;
     last_rec_bitplane_ = -1;
     const ModelGeometry& g = *g_;
+    [[maybe_unused]] const bool read_ahead = ::strata::core::halo_q4_sustained() && !batch_rec_ && ar_on() && lb_==0 && le_==40 && T<=8;
     const WeightTable& wt = *wt_;
     SessionState& ss = *ss_;
     const int64_t N = g.n_embd, HC = g.hc, K = ss.k, C = g.ssm_conv_channels, ZV = g.ssm_value_dim;
@@ -2851,6 +2884,7 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
             return gr_read(fa, n, xn_ + (size_t) tb * HC * N, cs, (prof_on_ && grp == 0) ? prof_ : nullptr,
                                 (int) (l * kProfPer + (half == 0 ? 27 : 30)));
         };
+        GC_RX(slot(l));
         const bool q8_attn = gr_read_group(0, pending, inj2_, inj_);   // true: xq_ holds mixed's q8_1 (STRATA_QFUSE)
         // --draft-tap block-input: the tensor this layer's attention reads, after the hyper-connection mix and per-stream norm (gr_read
         // above, into mixed_) and before any attention kernel - the Qwen4/RadixArk tap.  The default style taps the layer's completed output
@@ -3144,6 +3178,13 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
                 }
 #endif
                 if (!gdn_coop_done) {
+#if defined(STRATA_HALO_Q4_BUILD) && defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906)
+                static const bool combine_filter = ::strata::core::halo_q4_sustained();
+                const bool filter_later=combine_filter && ss.gdn_defer && gdn_delta_L_ && !batch_rec_ && !split_ &&
+                    !fuse_ab && gdn_qfuse && tb==0 && te==n && n>=1 && n<=8 && C==8192 && HK==16 && HV==32 &&
+                    (tree_rec_ ? !tree_seq_gdn_ : !self_commit);
+                if (!filter_later) {
+#endif
 #if !defined(STRATA_GPU_METAL)
                 if (batch_rec_ && g_batch_gdn_groups &&
 #if defined(STRATA_USE_HIP)
@@ -3195,6 +3236,9 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
                 else
                 gdn_conv_l2_multi(conv, qkv, (const float*) wc->data, hb, (int) C, (int) (2 * HK), EPS, n, cs, tb,
                                   self_commit);
+#if defined(STRATA_HALO_Q4_BUILD) && defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906)
+                }
+#endif
                 stamp(l, 3, grp);
 #ifdef STRATA_WITH_LOOP
                 if (gdn_br) {   // gate, beta and z, before the recurrence reads them
@@ -3327,6 +3371,21 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
                                             (int) HK, (int) HV, t - first, keep_rows ? one_ : nullptr, cs, 0);
                     }
                 } else
+#if defined(STRATA_HALO_Q4_BUILD) && defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906)
+                if (ss.gdn_defer && gdn_delta_L_ && !split_ && gdn_qfuse && te >= 1 && te <= 8 &&
+                    (tree_rec_ ? !tree_seq_gdn_ : !self_commit)) {
+                    auto* hist = static_cast<HaloHistory*>(ss.gdn_defer) + gi * HV;
+                    if (filter_later)
+                        halo_combined_verify(state,hb,gate,beta,y_,te,gdn_delta_L_+(size_t)gi*MT*ZV,
+                                             z_,(const float*)wnm->data,EPS,xq_,
+                                             tree_rec_ ? d_tree_parent_+kTreeCap : nullptr,hist,cs,
+                                             conv,qkv,(const float*)wc->data,tree_rec_ ? d_tree_parent_ : nullptr);
+                    else
+                        halo_history_verify(state, hb, gate, beta, y_, te, gdn_delta_L_ + (size_t) gi * MT * ZV,
+                                         z_, (const float*) wnm->data, EPS, xq_,
+                                         tree_rec_ ? d_tree_parent_ + kTreeCap : nullptr, hist, cs);
+                } else
+#endif
 #if !defined(STRATA_GPU_METAL)
                 if (tree_rec_ && !tree_seq_gdn_) {
                     ss.flush_gdn_deferred_layer(gi, cs);
@@ -4997,6 +5056,15 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
             if (lay.native) {
                 auto launch_native = [&](const NativeExpertLayout& L) {
                     const auto* x = nat_xq_ + (size_t) tb * (N / 32) * 36;
+#if defined(STRATA_USE_HIP) && defined(STRATA_HALO_Q4_BUILD) && !defined(STRATA_HIP_GFX906)
+                    if (read_ahead && vram && !gy && all_resident_ && layer_ar_here && K==8 && N==2048 &&
+                        L.gu_type==8 && L.d_type==8 && L.n_embd==2048 && L.n_ff==512 &&
+                        L.gu_row==2176 && L.d_row==544 && L.up_off==1114112 && L.down_off==2228224 &&
+                        L.bytes==3342336 && L.tail_off==0 && L.had_block==0 && !L.gu_nib &&
+                        cap>0 && cap<=64 && halo_q4_fast() &&
+                        warm::split_pass(this,hits_.cache_base,gp,gs,gn,p_dst,p_tok,(int)cap,
+                                         x,hit_scratch_,dst_buf,cs))return;
+#endif
 #if defined(STRATA_MOE_PROVIDER) && STRATA_MOE_PROVIDER
                     const auto& block = moe_plan.at((int) l, grp);
                     const auto& op = block.op;
@@ -5847,6 +5915,12 @@ bool Verifier::capture(int T, std::string& err) {
     cuda_provider::WindowPlan moe_plan;
     if (!prepare_window(T, false, is_tree, moe_plan, err)) return false;
 #endif
+    [[maybe_unused]] const bool read_ahead = ::strata::core::halo_q4_sustained() && ar_on() && lb_==0 && le_==40 && T<=8;
+    GC_RX(setup(this, *wt_));
+#if defined(STRATA_USE_HIP) && defined(STRATA_HALO_Q4_BUILD) && !defined(STRATA_HIP_GFX906)
+    if(read_ahead && all_resident_ && g_->n_expert==256 && halo_q4_fast())
+        warm::prepare_split(this,hits_.cache_base,hits_.n_slots,hits_.blob,hits_.slot_off,hits_.h_res,hits_.leaves);
+#endif
     if (cudaStreamBeginCapture(cs_, cudaStreamCaptureModeThreadLocal) != cudaSuccess) {
         err = "verify: begin capture failed";
         return false;
@@ -5857,11 +5931,13 @@ bool Verifier::capture(int T, std::string& err) {
 #endif
     std::string rerr;
     tree_rec_ = is_tree;
+
 #if defined(STRATA_MOE_PROVIDER) && STRATA_MOE_PROVIDER
     const bool ok = record_window(T, cs_, rerr, moe_plan);
 #else
     const bool ok = record_window(T, cs_, rerr);
 #endif
+    GC_RX(end(cs_));
     tree_rec_ = false;
     cudaGraph_t graph = nullptr;
     const cudaError_t ce = cudaStreamEndCapture(cs_, &graph);
@@ -6030,7 +6106,12 @@ bool Verifier::capture_commit(std::string& err) {
     }
     bool ok = true;
     try {
-        ss.flush_gdn_deferred(cs_);
+#if defined(STRATA_HALO_Q4_BUILD) && defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906)
+        const bool keep_history = ss.gdn_defer && gdn_delta_L_ && !split_;
+#else
+        constexpr bool keep_history = false;
+#endif
+        if (!keep_history) ss.flush_gdn_deferred(cs_);
         copy_i32_from_mapped(commit_, m_commit_, 2 + MT, cs_);
         int64_t qsa_index = 0, gdn_index = 0;
         for (int64_t l = 0; l < lb_; ++l) (is_qsa_layer(g, l) ? qsa_index : gdn_index) += 1;
@@ -6062,8 +6143,12 @@ bool Verifier::capture_commit(std::string& err) {
             if (!norms_ok) ok = false;
 #if defined(STRATA_HALO_Q4_BUILD) && defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906)
             else if (gdn_delta_L_ && !split_ && n_gdn == 30) {
-                halo_gdn_apply(ss.gdn_state, (int64_t) gdn_floats, qkv_L_, h_L_, gate_L_, gdn_delta_L_,
-                               (int) MT, commit_, cs_);
+                if (keep_history)
+                    halo_history_accept(ss.gdn_state, (int64_t)gdn_floats, qkv_L_, h_L_, gate_L_,
+                                        gdn_delta_L_, (int)MT, commit_, false, ss.gdn_defer, cs_);
+                else
+                    halo_gdn_apply(ss.gdn_state, (int64_t) gdn_floats, qkv_L_, h_L_, gate_L_, gdn_delta_L_,
+                                   (int) MT, commit_, cs_);
                 gdn_batched = true;
             }
 #endif
@@ -6075,6 +6160,7 @@ bool Verifier::capture_commit(std::string& err) {
                     beta_L_ + (size_t) gdn_index * MT * HV, MT * HV, (int) C, (int) g.ssm_k_heads, (int) HV, (int) MT,
                     (int) n_gdn, commit_, cs_);
         }
+        if (keep_history && !gdn_batched) ss.flush_gdn_deferred(cs_);
         // the QSA layers' tail restore + indexer append, one launch for all of them (one block per layer)
         bool qsa_batched = false;
 #ifdef STRATA_WITH_LOOP
@@ -6734,6 +6820,9 @@ bool Verifier::run(int T, const int32_t* tokens, int64_t pos0, PoolMultiFn pool,
         cudaGraphExec_t run_exec = has_active_tree()
             ? (ar_off_ ? exec_tree_nr_[sel_long_][T] : exec_tree_[sel_long_][T])
             : (ar_off_ ? exec_nr_[sel_long_][T] : exec_[sel_long_][T]);
+#if defined(STRATA_USE_HIP) && defined(STRATA_HALO_Q4_BUILD)
+        if(::strata::core::halo_q4_sustained() && ar_on() && lb_==0 && le_==40 && T<=8)warm::begin(cs_);
+#endif
         launch_o.emplace(run_exec, cs_, device_, threaded_launch,
                          [this] { (void) release_gpu_waits(5000); });
         const cudaError_t le = launch_o->status();
@@ -7021,6 +7110,9 @@ bool Verifier::run(int T, const int32_t* tokens, int64_t pos0, PoolMultiFn pool,
     trace_ev("SYNC", -1, -1, 0);
     const cudaError_t se = cudaStreamSynchronize(cs_);
     trace_ev("SYNCED", -1, -1, (int64_t) se);
+#if defined(STRATA_USE_HIP) && defined(STRATA_HALO_Q4_BUILD)
+    if(::strata::core::halo_q4_sustained() && ar_on() && lb_==0 && le_==40 && T<=8)warm::ready(T);
+#endif
     if (se != cudaSuccess) { err = std::string("verify: ") + cudaGetErrorString(se); return false; }
     if (handoff_failed(err)) return false;   // a stale hand-off: nothing of this window is used
     if ((ar_on() || layer_ar_.active) && h_plan_err_ != nullptr && *(volatile uint32_t*) h_plan_err_ != 0) {   // #871: refresh_ar saw the table whole
@@ -7507,6 +7599,12 @@ bool Verifier::capture_commit_tree(std::string& err) {
         for (int64_t l = lb_; l < le_; ++l) (is_qsa_layer(g, l) ? n_qsa : n_gdn) += 1;
 
         if (n_gdn > 0) {
+#if defined(STRATA_HALO_Q4_BUILD) && defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906)
+            if (ss.gdn_defer && gdn_delta_L_ && !split_ && !tree_seq_gdn_ && n_gdn == 30) {
+                halo_history_accept(ss.gdn_state, (int64_t)gdn_floats, qkv_L_, h_L_, gate_L_,
+                                    gdn_delta_L_, (int)MT, d_tree_commit_, true, ss.gdn_defer, cs_);
+            } else
+#endif
             gdn_tree_commit_layers(
                 ss.gdn_state, (int64_t) gdn_floats,
                 (int64_t) g.ssm_state_size * g.ssm_v_heads * g.ssm_state_size,
@@ -8988,7 +9086,33 @@ bool Verifier::prepare(int T, bool& no_vram, std::string& err) {
     refresh_ar();
     if ((ar_off_ ? exec_nr_[sel_long_][T] : exec_[sel_long_][T]) != nullptr) return true;
     capture_oom_ = false;
-    if (capture(T, err)) return true;
+    if (capture(T, err)) {
+#if defined(STRATA_USE_HIP) && defined(STRATA_HALO_Q4_BUILD) && !defined(STRATA_HIP_GFX906)
+        // The normal server warms linear short-context windows. Prepare
+        // the additional graphs while the session is idle. No token data
+        // or addresses from this temporary tree are recorded. Tree indices
+        // are copied into persistent inputs only when the graph is run.
+        static const bool eager = ::strata::core::halo_q4_sustained();
+        if (eager && !sel_long_ && !has_active_tree() && !batch_rec_ && ar_on() && all_resident_ &&
+            le_==40 && g_->n_expert==256 && max_t_==8 && halo_q4_fast()) {
+            auto build = [&](int sl,bool tree) {
+                strata::spec::TreePlan plan{};
+                sel_long_=sl;
+                active_tree_=tree?&plan:nullptr;
+                bool ok=capture(T,err);
+                active_tree_=nullptr;
+                sel_long_=0;
+                return ok;
+            };
+            if ((T>=3 && !build(0,true)) ||
+                (select_long_on() && (!build(1,false) || (T>=3 && !build(1,true))))) {
+                no_vram=capture_oom_;
+                return false;
+            }
+        }
+#endif
+        return true;
+    }
     no_vram = capture_oom_;
     return false;
 #endif

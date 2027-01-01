@@ -1,3 +1,4 @@
+#include "strata/core/halo_q4.hpp"
 #include "strata/core/halo_wide.hpp"
 #include "strata/prefill/halo_marks.hpp"
 #include "strata/prefill/halo_q8.hpp"
@@ -144,6 +145,13 @@ void halo_gr_comb(float* R, const float* bo, const float* inj, const float* w, f
 #include "strata/kernels/dequant_bf16.hpp"
 bool halo_conv_gdn(const uint16_t* x, const uint16_t* weights, float* h, int rows, float* hist, const float* w, float* end,
                    void* stream, bool packed, bool stripe, strata::prefill::HaloGdnMarks marks);
+#if defined(STRATA_USE_HIP) && defined(STRATA_HALO_Q4_BUILD) && !defined(STRATA_HIP_GFX906)
+namespace strata::core::warm {
+bool active_split(const uint8_t*);
+bool split_prompt(const uint8_t*const*,const int*,int,const int*,const int*,const void*,void*,float*,void*);
+bool split_prefill(const uint8_t*,const int32_t*,const int32_t*,int,const uint8_t**,void*);
+}
+#endif
 namespace strata::prefill {
 void halo_draft_images(const float*, const float*, const float*, const float*, uint16_t*, uint16_t*, int, float, void*);
 void halo_draft_add(const float*, const float*, const float*, float*, float*, uint16_t*, int, float, void*);
@@ -8650,6 +8658,29 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                         }
                         const size_t mmq_gub = use_mmq ? mmq::matrix_bytes(mmq_gt, kFF2, N) : 0;
                         const size_t mmq_db = use_mmq ? mmq::matrix_bytes(mmq_dt, N, kFF) : 0;
+                        const uint8_t* split_blobs[256];
+                        bool use_split_blobs=false;
+#if defined(STRATA_USE_HIP) && defined(STRATA_HALO_Q4_BUILD) && !defined(STRATA_HIP_GFX906)
+                        if (m.cache && m.host_res && m.g->n_expert==256 && ::strata::core::halo_q4_sustained()){
+                            use_split_blobs=strata::core::warm::active_split(m.cache->device_slot(0));
+                        }
+                        bool expanded_split=false;
+#endif
+                        auto resident_blob=[&](int e)->const uint8_t* {
+#if defined(STRATA_USE_HIP) && defined(STRATA_HALO_Q4_BUILD) && !defined(STRATA_HIP_GFX906)
+                            if(use_split_blobs){
+                                // Only the generic fallback needs an interleaved copy.
+                                if(!expanded_split) {
+                                    std::fill_n(split_blobs,256,nullptr);
+                                    expanded_split=strata::core::warm::split_prefill(m.cache->device_slot(0),
+                                       m.host_res+size_t(l)*256,order.data(),int(order.size()),split_blobs,m.cs);
+                                }
+                                if(!expanded_split||e<0||e>=256||!split_blobs[e])std::abort();
+                                return split_blobs[e];
+                            }
+#endif
+                            return m.cache->device_slot(m.host_res[(size_t) l * m.g->n_expert + e]);
+                        };
                         bool ws_layer = false;   // STRATA_MMQ_WS: this layer's products weight-stationary (below)
                         ws::Layer wl;
                         pt.mark(kPfGather, cs);
@@ -8898,6 +8929,7 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                                 !lay.fmt[(size_t) l].tail_off && !mmq::fp4_activations(mmq_gt) &&
                                 !mmq::fp4_activations(mmq_dt) && mmq::swiglu_quant_ok(mmq_dt) &&
                                 ws::supported(mmq_gt, mmq_dt) && ws::faster(mmq_gt, ws_u) && ws::faster(mmq_dt, ws_u)) {
+                                if (use_split_blobs) { err="unexpected WS route for Q8 layout";return false; }
                                 const uint8_t* ip_base = m.cache->device_slot(0);
                                 m.xoff_host.assign(n, -1);
                                 bool all = true;   // every expert resident
@@ -9998,7 +10030,7 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                                 const int64_t o0 = m.off[(size_t) e], ne = m.cnt[(size_t) e];
                                 if (ne <= 0) continue;
                                 ++stats_.experts_resident;
-                                const uint8_t* blob_dev = m.cache->device_slot(m.host_res[(size_t) l * m.g->n_expert + e]);
+                                const uint8_t* blob_dev = resident_blob(e);
                                 const int qi = (int) (j % (size_t) ex_n);
                                 cudaStream_t es = m.ex_stream[qi];
                                 strata::kernels::iq_dequant_gu_f16(f.gu_type, blob_dev, blob_dev + f.up_off,
@@ -10026,9 +10058,12 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                             static const bool enabled = strata::core::halo_q4_env("STRATA_HALO_Q4_RESIDENT") &&
                                                         strata::core::halo_q4_env("STRATA_HALO_Q4_EXPERT_WMMA") &&
                                                         strata::core::halo_q4_active();
-                            if (!enabled || ws_layer || !i8_l || i8_few || !m.cache || !m.host_res || N != 2048 ||
+                            static const int split_mode=::strata::core::halo_q4_sustained() ? 3 : 0;
+                            const bool small=use_split_blobs && (split_mode&1);
+                            const bool few=use_split_blobs && (split_mode&2) && i8_few;
+                            if (!enabled || ws_layer || !i8_l || (i8_few&&!few) || !m.cache || !m.host_res || N != 2048 ||
                                 !order_peer.empty() || rows_cpu || order.empty() || order.size() > 256 ||
-                                rows_local < int64_t(order.size()) * 48 || rows_local > 262144 || kFF2 < 144)
+                                (!small&&!few&&rows_local < int64_t(order.size()) * 48) || rows_local > 262144 || kFF2 < 144)
                                 return false;
                             if (stream_all) {
 #ifdef STRATA_WITH_LOOP
@@ -10050,15 +10085,24 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                             }
                             if (bounds[order.size()] != rows_local) return false;
                             pt.mark(kPfGemmGU, cs);
+#if defined(STRATA_USE_HIP) && defined(STRATA_HALO_Q4_BUILD) && !defined(STRATA_HIP_GFX906)
+                            if(few) {
+                                if(defer_i8 || kFF2!=1024 || i8_L.n_ff!=512 || i8_L.gu_type!=8 ||
+                                   i8_L.d_type!=8 || i8_L.tail_off || i8_L.had_block ||
+                                   i8_L.up_off!=32768*34 || i8_L.down_off!=65536*34)return false;
+                                return strata::core::warm::split_prompt(blobs,bounds,int(order.size()),
+                                    m.src_dev,m.ids_identity,m.fr_xq,m.GU,m.Dm,m.cs);
+                            }
+#endif
 
                             if (defer_i8) {
                                 const bool done = strata::prefill::halo_q8_wide_layer(i8_L, blobs, bounds, int(order.size()),
-                                                                                      m.src_dev, xp, m.GU, m.Dm, m.cs, int(T));
+                                                                                      m.src_dev, xp, m.GU, m.Dm, m.cs, int(T), use_split_blobs);
                                 if (done) dm16_used = true;
                                 return done;
                             }
                             return strata::prefill::halo_q8_layer(i8_L, blobs, bounds, int(order.size()), m.src_dev, m.fr_xq,
-                                                                  m.GU, m.Dm, m.cs);
+                                                                  m.GU, m.Dm, m.cs, use_split_blobs);
                         };
                         const bool halo_ready = halo_resident_layer();
                         if (xp && (lean_h || lean_fp) && !halo_ready) {
@@ -10117,7 +10161,7 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                                 const int32_t e = order[j];
                                 if (stage_of[j] < 0) {
                                     ++stats_.experts_resident;
-                                    if (!compute(j, m.cache->device_slot(m.host_res[(size_t) l * m.g->n_expert + e]), -1,
+                                    if (!compute(j, resident_blob(e), -1,
                                                  m.host_res[(size_t) l * m.g->n_expert + e])) return false;
                                 } else {
                                     if (!group_resident) {   // grouped: the flush waits once, on the group's last copy
@@ -10185,7 +10229,7 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                                     if (!group_gather || gg_nslots == 0) give_back(consumed);   // its group was gathered
                                 } else {
                                     const bool r0 = m.host_res && m.cache && m.host_res[(size_t) l * m.g->n_expert + e] >= 0;
-                                    const uint8_t* bp = r0 ? m.cache->device_slot(m.host_res[(size_t) l * m.g->n_expert + e])
+                                    const uint8_t* bp = r0 ? resident_blob(e)
                                                            : (m.pp && m.pp->peer ? m.pp->peer->slot_ptr(l, e) : nullptr);   // over the cap: P2P
                                     if (bp == nullptr) { err = "prefill: an expert is neither resident, streamed nor on the peer"; return false; }
                                     ++stats_.experts_resident;

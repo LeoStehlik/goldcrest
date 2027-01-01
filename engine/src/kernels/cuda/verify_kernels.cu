@@ -1,3 +1,4 @@
+#include "strata/core/halo_q4.hpp"
 // src/kernels/cuda/verify_kernels.cu - see include/strata/kernels/verify_kernels.hpp.
 //
 // The per-token arithmetic of every kernel here is transcribed from its single-token original (fused_gdn.cu,
@@ -2276,10 +2277,82 @@ void gdn_conv_commit_groups(const GdnGroups& groups, int64_t conv_off, const flo
 #endif  // !__HIPCC__
 
 #if defined(STRATA_HALO_Q4_BUILD) && defined(__HIPCC__)
+// One workgroup per value head handles a whole straight speculative window.
+// Save the FP32 corrections before scaling the outputs, so commit can replay
+// exactly the accepted prefix. The four partial sums stay in row order.
+__global__ void __launch_bounds__(512) halo_linear_verify(
+        const float* __restrict__ bank, const float* __restrict__ hbuf,
+        const float* __restrict__ gate, const float* __restrict__ beta,
+        float* __restrict__ y, int T, float* __restrict__ saved,
+        const float* __restrict__ z, const float* __restrict__ gamma, float eps, GdnQ81* __restrict__ xq) {
+    constexpr int HV=32, HK=16, DIM=128, V=4096, K=2048, C=8192;
+    const int tid=threadIdx.x, head=blockIdx.x;
+    const int row=tid/DIM, col=tid%DIM, offset=head*DIM+col;
+    const int qh=STRATA_GDN_QH(head,HK,HV);
+    __shared__ float keys[DIM], queries[DIM], kv[4][DIM], out[4][DIM];
+    __shared__ float held[8][DIM], sums[8][4];
+    float st[32];
+    for (int t=0; t<T; ++t) {
+        const auto* ht=hbuf+t*C;
+        if (!row) {
+            keys[col]=ht[K+qh*DIM+col];
+            queries[col]=ht[qh*DIM+col];
+        }
+        if (!t) {
+#pragma unroll
+            for (int r=0; r<32; ++r) st[r]=bank[(row*32+r)*V+offset];
+        }
+        __syncthreads();
+        const float g=__expf(gate[t*HV+head]), b=beta[t*HV+head];
+        const float val=ht[2*K+offset];
+        float dot=0.f;
+#pragma unroll
+        for (int r=0; r<32; ++r) dot=fmaf(st[r],keys[row*32+r],dot);
+        kv[row][col]=dot;
+        __syncthreads();
+        const float key_dot=kv[0][col]+kv[1][col]+kv[2][col]+kv[3][col];
+        const float dx=(val-g*key_dot)*b;
+        if (!row) saved[t*V+offset]=dx;
+        float o=0.f;
+#pragma unroll
+        for (int r=0; r<32; ++r) {
+            st[r]=fmaf(g,st[r],keys[row*32+r]*dx);
+            o=fmaf(st[r],queries[row*32+r],o);
+        }
+        out[row][col]=o;
+        __syncthreads();
+        if (!row) held[t][col]=(out[0][col]+out[1][col]+out[2][col]+out[3][col])*rsqrtf(128.f);
+    }
+    __syncthreads();
+    for (int t=row; t<T; t+=4) {
+        float e=held[t][col]*held[t][col];
+        // Round the square before the first butterfly, as in the split kernel.
+        asm volatile("" : "+v"(e));
+#pragma unroll
+        for (int k=16; k; k>>=1) e+=__shfl_xor(e,k);
+        if (!(col&31)) sums[t][col/32]=e;
+    }
+    __syncthreads();
+    for (int t=row; t<T; t+=4) {
+        const int i=t*V+offset;
+        const float* n=sums[t];
+        const float norm=rsqrtf((n[0]+n[1]+n[2]+n[3])*(1.f/128)+eps);
+        const float val=held[t][col]*norm*gamma[col]*(1.f/(1.f+__expf(-z[i])));
+        y[i]=val;
+        gdn_q8_1_store(xq,i,val);
+    }
+}
+
 void halo_gdn_save(float* state, const float* h, const float* gate, const float* beta,
                    const float* z, const float* gamma, float eps, float* y, int T, void* xq,
                    float* saved_delta, void* stream) {
     cudaStream_t st = (cudaStream_t) stream;
+    static const bool integral = ::strata::core::halo_q4_sustained();
+    if (integral && T >= 1 && T <= 8 && xq && saved_delta && strata::core::halo_q4_dflash2()) {
+        halo_linear_verify<<<32,512,0,st>>>(state,h,gate,beta,y,T,saved_delta,z,gamma,eps,static_cast<GdnQ81*>(xq));
+        check("halo_linear_verify");
+        return;
+    }
     constexpr int HV = 32;
     const dim3 grid(HV, S / GS_COLS), block(GS_COLS, RG), ng(HV, (unsigned) T);
     gdn_step_split_kernel<true, true><<<grid, block, 0, st>>>(
@@ -2296,7 +2369,7 @@ void halo_gdn_apply(float* state, int64_t state_stride, const float* qkv, const 
     gdn_conv_commit_layers_kernel<<<dim3(C / 256, 30), 256, 0, (cudaStream_t) stream>>>(
         state + S * 32 * S, state_stride, qkv, max_t * C, C, keep);
     check("halo_gdn_apply");
-    halo_gdn_linear_state(state, state_stride, h, gate, saved_delta, max_t, keep, stream);
+    if (saved_delta) halo_gdn_linear_state(state, state_stride, h, gate, saved_delta, max_t, keep, stream);
 }
 #endif
 
@@ -2346,6 +2419,67 @@ static int gdn_ab_fast() {
     return per_dev[dev] - 1;
 #endif
 }
+#if defined(STRATA_HALO_Q4_BUILD) && defined(__HIPCC__)
+// Launch one wave per head and per small contiguous group of tokens.
+// Each lane retains the order of the eight 8-wide FMA chains.
+template<int W, int T, int TM, bool INTERLEAVE>
+__global__ void __launch_bounds__(32*W) halo_ab_narrow(const float* __restrict__ x, const uint16_t* __restrict__ wa,
+        const uint16_t* __restrict__ wb, const float* __restrict__ dt, const float* __restrict__ ssm_a,
+        float* __restrict__ gate, float* __restrict__ beta) {
+    constexpr int Tiles=(T+TM-1)/TM;
+    const int idx=blockIdx.x*W+threadIdx.x/32,lane=threadIdx.x&31;
+    const int i=INTERLEAVE?idx/Tiles:idx%64;
+    const int r=i%32,t0=(INTERLEAVE?idx%Tiles:idx/64)*TM;
+    const auto* w=reinterpret_cast<const uint4*>((i>=32?wb:wa)+r*2048);
+    float acc[TM]={};
+#pragma unroll
+    for(int j=0;j<8;++j){
+        const int col=lane+j*32;
+        const uint4 v=w[col];
+        const float wt[8]={__uint_as_float(v.x<<16),__uint_as_float(v.x&0xffff0000u),
+                           __uint_as_float(v.y<<16),__uint_as_float(v.y&0xffff0000u),
+                           __uint_as_float(v.z<<16),__uint_as_float(v.z&0xffff0000u),
+                           __uint_as_float(v.w<<16),__uint_as_float(v.w&0xffff0000u)};
+#pragma unroll
+        for(int p=0;p<TM;++p) {
+            const int tok=min(t0+p,T-1);
+            const auto* xs=reinterpret_cast<const float4*>(x+tok*2048+col*8);
+            const float4 a=xs[0],b=xs[1];
+            float y=acc[p];
+            y=fmaf(wt[0],a.x,y);y=fmaf(wt[1],a.y,y);
+            y=fmaf(wt[2],a.z,y);y=fmaf(wt[3],a.w,y);
+            y=fmaf(wt[4],b.x,y);y=fmaf(wt[5],b.y,y);
+            y=fmaf(wt[6],b.z,y);y=fmaf(wt[7],b.w,y);
+            acc[p]=y;
+        }
+    }
+#pragma unroll
+    for(int p=0;p<TM;++p){
+        float a=acc[p];
+#pragma unroll
+        for(int k=16;k;k>>=1)a+=__shfl_xor(a,k);
+        if(!lane&&t0+p<T){
+            if(i>=32)beta[(t0+p)*32+r]=1.0f/(1.0f+__expf(-a));
+            else{
+                const float v=a+dt[r];
+                const float sp=v>20.0f?v:log1pf(__expf(v));
+                gate[(t0+p)*32+r]=sp*ssm_a[r];
+            }
+        }
+    }
+}
+template<int W,int TM,bool Interleaved>
+static inline void halo_ab_narrow_launch(const float* x,const uint16_t* wa,const uint16_t* wb,const float* dt,const float* ssm_a,
+                                         float* gate,float* beta,int t,hipStream_t st) {
+#define GC_AB_CASE(T) case T: halo_ab_narrow<W,T,TM,Interleaved><<<64*((T+TM-1)/TM)/W,W*32,0,st>>>(x,wa,wb,dt,ssm_a,gate,beta);break;
+    switch(t) {
+        GC_AB_CASE(1) GC_AB_CASE(2) GC_AB_CASE(3) GC_AB_CASE(4)
+        GC_AB_CASE(5) GC_AB_CASE(6) GC_AB_CASE(7) GC_AB_CASE(8)
+    }
+#undef GC_AB_CASE
+}
+
+#endif
 void gdn_ab_multi(const float* x, const uint16_t* w_alpha, const uint16_t* w_beta, const float* dt, const float* ssm_a,
                   float* gate, float* beta, int n_embd, int h_v, int n_tok, void* stream) {
     if (n_embd % 8 != 0 || n_tok < 1 || n_tok > kVerifyMaxT) {
@@ -2389,6 +2523,22 @@ void gdn_ab_multi(const float* x, const uint16_t* w_alpha, const uint16_t* w_bet
         check("gdn_ab_tiled8");
         return;
     }
+#if defined(STRATA_HALO_Q4_BUILD) && defined(__HIPCC__)
+    static const int fastgate = ::strata::core::halo_q4_sustained() ? 2 : 0;
+    if (fastgate && n_embd == 2048 && h_v == 32 && n_tok <= 8 && ::strata::core::halo_q4_dflash2() &&
+        ::strata::core::halo_q4_fast() && !((uintptr_t(x)|uintptr_t(w_alpha)|uintptr_t(w_beta))&15)) {
+        const auto run = [&]<int W,int TM,bool A>() {
+            halo_ab_narrow_launch<W,TM,A>(x,w_alpha,w_beta,dt,ssm_a,gate,beta,n_tok,(hipStream_t)stream);
+        };
+        switch (fastgate) {
+            case 2: run.template operator()<2,1,0>(); break;
+            case 8: run.template operator()<8,1,1>(); break;
+            default: std::abort();
+        }
+        check("halo_ab_narrow");
+        return;
+    }
+#endif
     const unsigned blocks = (unsigned) ((2 * h_v + 1) / 2);
     cudaStream_t st = (cudaStream_t) stream;
     switch (n_tok) {

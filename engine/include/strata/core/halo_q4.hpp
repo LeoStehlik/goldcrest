@@ -103,6 +103,14 @@ inline bool halo_q4_dflash2() {
 #endif
 }
 
+/// The sustained profile uses one resident gfx1151 worker. Opt in only
+/// together with the existing Qwen4 DFlash2 profile. MTP and the original
+/// DFlash2 kernels remain independent of the draft projection.
+inline bool halo_q4_sustained() {
+    static const bool on = halo_q4_dflash2() && halo_q4_env("GOLDCREST_Q4_SUSTAIN");
+    return on;
+}
+
 /// A sub-switch of the Strix Halo set (STRATA_HALO_Q4_<NAME>=0 turns one part off; default on while the set is active).  Callers pass the
 /// name as a string literal (tools/settings_register.py finds the reads by the `_env` in this function's name).
 inline bool halo_q4_env_part(const char* name) {

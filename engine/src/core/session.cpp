@@ -1,3 +1,6 @@
+#if defined(STRATA_HALO_Q4_BUILD) && defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906)
+#include "strata/kernels/halo_history.hpp"
+#endif
 // src/core/session.cpp - one token through all 48 layers.  See the header for why the graphs are per-layer.
 #include "strata/core/session.hpp"
 #include "strata/core/pin_budget.hpp"
@@ -451,7 +454,7 @@ bool session_init_meta(const ModelGeometry& g, int64_t max_cells, int64_t k, Ses
 }
 
 bool SessionState::init_gdn_deferred(const ModelGeometry& g, int device, std::string& error) {
-#if defined(STRATA_GPU_METAL) || defined(STRATA_USE_HIP)
+#if defined(STRATA_GPU_METAL) || (defined(STRATA_USE_HIP) && (!defined(STRATA_HALO_Q4_BUILD) || defined(STRATA_HIP_GFX906)))
     (void) g; (void) device; error = "deferred GDN is CUDA-only"; return false;
 #else
     if (gdn_defer) {
@@ -469,7 +472,15 @@ bool SessionState::init_gdn_deferred(const ModelGeometry& g, int device, std::st
     if (g.ssm_state_size != strata::kernels::kGdnDeferredS || g.ssm_v_heads <= 0 || !gdn_state) {
         error = "deferred GDN requires a valid 128-wide GDN state"; return false;
     }
+#if defined(STRATA_HALO_Q4_BUILD) && defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906)
+    if (g.ssm_v_heads != 32 || g.ssm_k_heads != 16 || gdn_alloc != 30 || gdn_ord0 != 0 ||
+        !strata::kernels::halo_history_limit()) {
+        error = "ordered GDN history requires an unsplit Strix Halo verifier"; return false;
+    }
+    using GdnDeferredHead = strata::kernels::HaloHistory;
+#else
     using strata::kernels::GdnDeferredHead;
+#endif
     const size_t n = (size_t)gdn_alloc * (size_t)g.ssm_v_heads * sizeof(GdnDeferredHead);
     void* p = nullptr;
     cudaError_t e = cudaMalloc(&p, n);
@@ -494,7 +505,16 @@ bool SessionState::init_gdn_deferred(const ModelGeometry& g, int device, std::st
 }
 
 void SessionState::flush_gdn_deferred_layer(int64_t ordinal, void* stream) const {
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_HIP)
+#if defined(STRATA_HALO_Q4_BUILD) && defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906)
+    if (!gdn_defer) return;
+    if (ordinal < gdn_ord0 || ordinal >= gdn_ord0 + gdn_defer_layers) {
+        std::fprintf(stderr, "ordered GDN history: layer outside session\n"); std::abort();
+    }
+    const size_t index = (size_t)(ordinal - gdn_ord0);
+    auto* hist = static_cast<strata::kernels::HaloHistory*>(gdn_defer) + index * gdn_defer_heads;
+    strata::kernels::halo_history_finish(gdn_state + index * gdn_defer_state_stride,
+                                         gdn_defer_state_stride, hist, 1, stream);
+#elif !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_HIP)
     if (!gdn_defer) return;
     if (ordinal < gdn_ord0 || ordinal >= gdn_ord0 + gdn_defer_layers) {
         std::fprintf(stderr, "deferred GDN: layer ordinal outside session\n"); std::abort();
@@ -508,11 +528,20 @@ void SessionState::flush_gdn_deferred_layer(int64_t ordinal, void* stream) const
 }
 
 void SessionState::flush_gdn_deferred(void* stream) const {
+#if defined(STRATA_HALO_Q4_BUILD) && defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906)
+    if (gdn_defer) strata::kernels::halo_history_finish(gdn_state, gdn_defer_state_stride, gdn_defer,
+                                                        (int)gdn_defer_layers, stream);
+#else
     if (gdn_defer) for (int64_t i = 0; i < gdn_alloc; ++i) flush_gdn_deferred_layer(gdn_ord0 + i, stream);
+#endif
 }
 
 bool SessionState::reset_gdn_deferred(void* stream) const {
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_HIP)
+#if defined(STRATA_HALO_Q4_BUILD) && defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906)
+    if (gdn_defer) return cudaMemsetAsync(gdn_defer, 0,
+        (size_t)gdn_alloc * gdn_defer_heads * sizeof(strata::kernels::HaloHistory),
+        (cudaStream_t)stream) == cudaSuccess;
+#elif !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_HIP)
     if (gdn_defer) return cudaMemset2DAsync(gdn_defer, sizeof(strata::kernels::GdnDeferredHead), 0, sizeof(int32_t),
                                             (size_t)gdn_alloc * gdn_defer_heads, (cudaStream_t)stream) == cudaSuccess;
 #else

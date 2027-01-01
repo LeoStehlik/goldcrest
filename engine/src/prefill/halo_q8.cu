@@ -79,7 +79,19 @@ template <int N> struct Shared {
     }
 };
 
-template <bool GU, class Plan>
+template<bool GU,bool Separated>
+__device__ __forceinline__ Slice read_unit(const unsigned char* base,int block) {
+    if constexpr(!Separated) return load_w(base+block*34);
+    constexpr int n=GU?256:64;
+    const auto* panel=base+(block/n)*n*34;
+    const int k=block%n;
+    Slice r;
+    r.d=__half2float(reinterpret_cast<const __half*>(panel+32*n)[k]);
+    r.a=reinterpret_cast<const Frag*>(panel+32*k)[0];
+    r.b=reinterpret_cast<const Frag*>(panel+32*k)[1];
+    return r;
+}
+template <bool GU, bool Separated=false,class Plan>
 __global__ void __launch_bounds__(M * 2) q8_tile(Plan batch, const int* __restrict__ tok, const Block* __restrict__ input,
                                                  Block* __restrict__ mid, float* __restrict__ output) {
 #if defined(__HIP_DEVICE_COMPILE__) && !defined(__gfx1151__)
@@ -110,7 +122,8 @@ __global__ void __launch_bounds__(M * 2) q8_tile(Plan batch, const int* __restri
     const int w = t / BK;
     // Two 64-row stripes, each with 32 gates followed by 32 ups.
     const int feature = GU ? (nbase / 2 + (w & 31) + (w / 64) * 32 + ((w / 32) & 1) * width) : nbase + w;
-    const auto* wp = batch.weight[group] + (GU ? 0 : 2 * width * (hidden / 32) * 34) + (feature * blocks + t % BK) * 34;
+    const auto* wp = batch.weight[group] + (GU ? 0 : 2 * width * (hidden / 32) * 34);
+    const int wb = feature * blocks + t % BK;
     const int a = w;
     const bool active = a < live;
     const int token = active ? (GU ? tok[base + a] : base + a) : 0;
@@ -118,7 +131,7 @@ __global__ void __launch_bounds__(M * 2) q8_tile(Plan batch, const int* __restri
     const int local = (wave / 2) * 32;
     const int col = (wave % 2) * 64;
     float sum[2][4][8] = {};
-    Slice wg = load_w(wp), ag{};
+    Slice wg = read_unit<GU,Separated>(wp,wb), ag{};
     if (active) ag = load_a(ap);
 #pragma unroll 1
     for (int k = 0; k < blocks; k += BK) {
@@ -126,7 +139,7 @@ __global__ void __launch_bounds__(M * 2) q8_tile(Plan batch, const int* __restri
         weights.put(t, wg);
         acts.put(t, ag);
         if (k + BK < blocks) {
-            wg = load_w(wp + (k + BK) * 34);
+            wg = read_unit<GU,Separated>(wp,wb+k+BK);
             if (active) ag = load_a(ap + k + BK);
         }
         __syncthreads();
@@ -247,7 +260,18 @@ __device__ __forceinline__ void barrier() {
     __builtin_amdgcn_s_barrier();
     __builtin_amdgcn_fence(__ATOMIC_ACQUIRE, "workgroup", "local");
 }
-template <bool GU, int BM, int BN, int BK, int WM, int WN, int PAD, class Plan>
+template<bool GU,bool Separated>
+__device__ __forceinline__ W load_block(const unsigned char* base,int block) {
+    if constexpr(!Separated) return getw(base+block*34);
+    constexpr int n=GU?256:64;
+    const auto* panel=base+(block/n)*n*34;
+    const int i=block%n;
+    W r;
+    r.scale=reinterpret_cast<const _Float16*>(panel+32*n)[i];
+    __builtin_memcpy(r.words,panel+32*i,32);
+    return r;
+}
+template <bool GU, int BM, int BN, int BK, int WM, int WN, int PAD,bool Separated=false, class Plan>
 __global__ void __launch_bounds__((BM / WM) * (BN / WN) * 32)
     expand_q8(Plan batch, const int* __restrict__ tok, const _Float16* __restrict__ input, _Float16* __restrict__ mid,
               _Float16* __restrict__ out) {
@@ -261,7 +285,8 @@ __global__ void __launch_bounds__((BM / WM) * (BN / WN) * 32)
     const int local = (wave % (BM / WM)) * WM, n = (wave / (BM / WM)) * WN;
     const int nb = int(blockIdx.x) * BN;
     __shared__ __align__(16) _Float16 act[BM][LD], weight[BN][LD];
-    const unsigned char* wp[WX];
+    const auto* wp=batch.weight[group] + (GU ? 0 : 2 * H * F / 32 * 34);
+    int wi[WX];
     const _Float16* ap[AX];
 #pragma unroll
     for (int j = 0; j < AX; j++) {
@@ -273,7 +298,7 @@ __global__ void __launch_bounds__((BM / WM) * (BN / WN) * 32)
     for (int j = 0; j < WX; j++) {
         const int row = (t + NT * j) / (BK / 32);
         const int feat = GU ? nb / 2 + (row / WN) * (WN / 2) + (row % (WN / 2)) + ((row / (WN / 2)) & 1) * F : nb + row;
-        wp[j] = batch.weight[group] + (GU ? 0 : 2 * H * F / 32 * 34) + (feat * (K / 32) + t % (BK / 32)) * 34;
+        wi[j] = feat * (K / 32) + t % (BK / 32);
     }
     Pack a[AX];
     W w[WX];
@@ -283,7 +308,7 @@ __global__ void __launch_bounds__((BM / WM) * (BN / WN) * 32)
             a[i] = *reinterpret_cast<const Pack*>(ap[i] + k * (GU ? batch.pitch : 1));
 #pragma unroll
         for (int i = 0; i < WX; i++)
-            w[i] = getw(wp[i] + k / 32 * 34);
+            w[i] = load_block<GU,Separated>(wp,wi[i]+k/32);
     };
     auto put = [&] {
 #pragma unroll
@@ -350,7 +375,7 @@ __global__ void __launch_bounds__((BM / WM) * (BN / WN) * 32)
 } // namespace
 
 bool halo_q8_wide_layer(const kernels::NativeExpertLayout& l, const uint8_t* const* blobs, const int* offsets, int groups,
-                        const int* token, const void* panels, void* scratch, void* output, void* stream, int rows) {
+                        const int* token, const void* panels, void* scratch, void* output, void* stream, int rows, bool separated) {
     if (!blobs || !offsets || !token || !panels || !scratch || !output || l.gu_type != 8 || l.d_type != 8 ||
         l.n_embd != hidden || l.n_ff != width || l.gu_row != hidden / 32 * 34 || l.d_row != width / 32 * 34 ||
         l.up_off != l.gu_row * width || l.down_off != l.up_off * 2 || l.bytes != l.down_off + hidden * l.d_row || l.tail_off ||
@@ -379,15 +404,23 @@ bool halo_q8_wide_layer(const kernels::NativeExpertLayout& l, const uint8_t* con
     // [K/64, rounded tokens, 64] FP16 input. Never requantise routed
     // activations to Q8. The down product stores FP16 after FP32 accumulation.
     const auto* q = static_cast<const _Float16*>(panels);
-    wide_q8::expand_q8<true, 128, 128, 64, 64, 64, 8><<<dim3(8, count), 128, 0, s>>>(layer, token, q, mid, nullptr);
-    check_launch();
-    wide_q8::expand_q8<false, 128, 128, 64, 64, 64, 8>
-        <<<dim3(16, count), 128, 0, s>>>(layer, nullptr, mid, nullptr, static_cast<_Float16*>(output));
-    check_launch();
+    if(separated) {
+        wide_q8::expand_q8<true, 128, 128, 64, 64, 64, 8,true><<<dim3(8, count), 128, 0, s>>>(layer, token, q, mid, nullptr);
+        check_launch();
+        wide_q8::expand_q8<false, 128, 128, 64, 64, 64, 8,true>
+            <<<dim3(16, count), 128, 0, s>>>(layer, nullptr, mid, nullptr, static_cast<_Float16*>(output));
+        check_launch();
+    } else {
+        wide_q8::expand_q8<true, 128, 128, 64, 64, 64, 8><<<dim3(8, count), 128, 0, s>>>(layer, token, q, mid, nullptr);
+        check_launch();
+        wide_q8::expand_q8<false, 128, 128, 64, 64, 64, 8>
+            <<<dim3(16, count), 128, 0, s>>>(layer, nullptr, mid, nullptr, static_cast<_Float16*>(output));
+        check_launch();
+    }
     return true;
 }
 bool halo_q8_layer(const kernels::NativeExpertLayout& l, const uint8_t* const* blobs, const int* offsets, int groups,
-                   const int* token, const void* input, void* scratch, float* output, void* stream) {
+                   const int* token, const void* input, void* scratch, float* output, void* stream, bool separated) {
     if (!blobs || !offsets || !token || !input || !scratch || !output || l.gu_type != 8 || l.d_type != 8 ||
         l.n_embd != hidden || l.n_ff != width || l.gu_row != hidden / 32 * 34 || l.d_row != width / 32 * 34 ||
         l.up_off != l.gu_row * width || l.down_off != l.up_off * 2 || l.bytes != l.down_off + hidden * l.d_row || l.tail_off ||
@@ -407,10 +440,17 @@ bool halo_q8_layer(const kernels::NativeExpertLayout& l, const uint8_t* const* b
     }
     auto s = static_cast<hipStream_t>(stream);
     auto* mid = static_cast<Block*>(scratch);
-    q8_tile<true><<<dim3(width / 64, count), M * 2, 0, s>>>(layer, token, static_cast<const Block*>(input), mid, nullptr);
-    check_launch();
-    q8_tile<false><<<dim3(hidden / 128, count), M * 2, 0, s>>>(layer, nullptr, mid, nullptr, output);
-    check_launch();
+    if(separated) {
+        q8_tile<true,true><<<dim3(width / 64, count), M * 2, 0, s>>>(layer, token, static_cast<const Block*>(input), mid, nullptr);
+        check_launch();
+        q8_tile<false,true><<<dim3(hidden / 128, count), M * 2, 0, s>>>(layer, nullptr, mid, nullptr, output);
+        check_launch();
+    } else {
+        q8_tile<true><<<dim3(width / 64, count), M * 2, 0, s>>>(layer, token, static_cast<const Block*>(input), mid, nullptr);
+        check_launch();
+        q8_tile<false><<<dim3(hidden / 128, count), M * 2, 0, s>>>(layer, nullptr, mid, nullptr, output);
+        check_launch();
+    }
     return true;
 }
 

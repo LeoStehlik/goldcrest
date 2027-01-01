@@ -1,3 +1,6 @@
+#if defined(STRATA_HALO_Q4_BUILD) && defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906)
+namespace strata::kernels { int halo_ring_mode(); }
+#endif
 // src/core/dflash2.cpp - see include/strata/core/dflash2.hpp.
 #include "strata/core/dflash2.hpp"
 #include "strata/kernels/window_limits.hpp"
@@ -50,8 +53,9 @@
 #if defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906)
 #include <numeric>
 namespace strata::kernels {
+void halo_joint_pick(const float*,const float*,const int*,const void*,const void*,const int*,int*,float*,const float*,void*,void*);
 void halo_draft_prepare(const void*, void*, int, int);
-bool halo_draft_project(const void*, const void*, const void*, float*, float*, int, int, void*);
+bool halo_draft_project(const void*, const void*, const void*, float*, float*, int, int, void*, const int32_t*, float*, int*, int, int, int);
 }
 #endif
 
@@ -590,7 +594,11 @@ bool Dflash2Drafter::alloc(std::string& err) {
     ok = ok && dev(&landing_, (size_t) std::max<int>(kRows, strata::kernels::kVerifyLongT) * std::max<size_t>(taps_.size(), 1) * (size_t) N_);
     ring_bf16_ = kernels::df2_bf16_ring_supported() ||
                  (!strata::core::kqp_strix_active() && r9700_q4_draft_part("STRATA_R9700_Q4_DF2_SPARSE_KV", true));
-    const size_t ring_bytes = (size_t) kRing * (size_t) NKV_ * (size_t) HD_ * (ring_bf16_ ? sizeof(uint16_t) : sizeof(float));
+    bool compact_ring = ring_bf16_;
+#if defined(STRATA_HALO_Q4_BUILD) && defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906)
+    compact_ring = compact_ring || kernels::halo_ring_mode();
+#endif
+    const size_t ring_bytes = (size_t) kRing * (size_t) NKV_ * (size_t) HD_ * (compact_ring ? sizeof(uint16_t) : sizeof(float));
     for (int l = 0; ok && l < L_; ++l) {
         ok = cudaMalloc(&kring_[l], ring_bytes) == cudaSuccess && cudaMalloc(&vring_[l], ring_bytes) == cudaSuccess;
         if (ok) vram_ += 2 * (uint64_t) ring_bytes;
@@ -935,19 +943,40 @@ bool Dflash2Drafter::bind(const WeightTable& wt, const NativeHead* head, const s
         // An invertible permutation separates consecutive word fragments before shortlisting.
         while (std::gcd((int)n_dvocab_, screen_stride_) != 1) --screen_stride_;
         const size_t storage = (n_dvocab_ + 15) / 16 * 16 * 896;
-        const size_t scratch = 7 * n_dvocab_ * sizeof(float);
+        const size_t scratch = 7 * (n_dvocab_ + 8*((n_dvocab_+255)/256)) * sizeof(float);
         if (cudaMalloc((void**) &draft_screen_, storage) != cudaSuccess ||
             cudaMalloc((void**) &draft_estimates_, scratch) != cudaSuccess) {
             err = "dflash2: the optional draft shortlist does not fit";
             return false;
         }
-        kernels::halo_draft_prepare(head_w_, draft_screen_, (int)n_dvocab_, screen_stride_);
+        if (halo_q4_sustained()) {
+            constexpr int rank = 256;
+            constexpr size_t rows = 99624;
+            constexpr size_t bytes = rank * 64 * 34 + rows * (rank / 32) * 18;
+            const char* projection = std::getenv("GOLDCREST_Q4_PROJECTION");
+            if (n_dvocab_ != rows || storage < bytes || !projection || !*projection) {
+                err = "dflash2: the sustained profile requires the 99,624-row vocabulary and its rank-256 projection";
+                return false;
+            }
+            std::vector<uint8_t> data(bytes);
+            auto* fp = std::fopen(projection, "rb");
+            if (!fp) { err = "dflash2: opening the Goldcrest draft projection failed"; return false; }
+            const bool ok = std::fread(data.data(), 1, bytes, fp) == bytes && std::fgetc(fp) == EOF && !std::ferror(fp);
+            std::fclose(fp);
+            if (!ok || cudaMemcpy(draft_screen_, data.data(), bytes, cudaMemcpyHostToDevice) != cudaSuccess) {
+                err = "dflash2: loading the 14,902,912-byte draft projection failed";
+                return false;
+            }
+        } else {
+            kernels::halo_draft_prepare(head_w_, draft_screen_, (int)n_dvocab_, screen_stride_);
+        }
         if (cudaGetLastError() != cudaSuccess || cudaDeviceSynchronize() != cudaSuccess) {
             err = "dflash2: preparing the shortlisting matrix failed";
             return false;
         }
         vram_ += storage + scratch;
-        std::fprintf(stderr, "Goldcrest: 3-bit draft shortlist, stride %d, %lld candidates\n",
+        std::fprintf(stderr, "Goldcrest: %s draft shortlist, stride %d, %lld candidates\n",
+                     halo_q4_sustained() ? "rank-256 Q4" : "3-bit",
                      screen_stride_, (long long) n_dvocab_);
     }
 #endif
@@ -1127,14 +1156,19 @@ bool Dflash2Drafter::record_block(cudaStream_t cs, std::string& err, bool rope) 
             gemm({"candidate_selector.hidden_projection.weight"}, {hsel_}, ndraft_, cs2_, sel_xq, sel_xd);
             cudaEventRecord(ev_hs_[1], cs2_);
         }
+        bool sparse_done=false;
         if (!skip_part("head")) {
             // the verify window's head kernel (interleaved activations, rows a warp by the card's table): bitwise native_mmvq's output, so the drafts are the same
             static const bool il_on = [] { const char* e = std::getenv("STRATA_DF2_HEAD_IL"); return !(e && e[0] == '0'); }();
 #if defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906)
+            const bool projected = halo_q4_sustained();
+            const int sparse = projected ? 2 : 0;
+            const int rank = projected ? 256 : 0;
+            const int policy = projected ? 5 : 2;
             if (draft_screen_ && ndraft_ == 7 &&
                 halo_draft_project(head_w_, draft_screen_, xq_, draft_estimates_, logits_, (int)n_dvocab_,
-                                   screen_stride_, cs)) {
-                // The normal top-k and selector consume the rescored subset.
+                                   screen_stride_,cs,dvocab_,topval_,toptok_,sparse,rank,policy)) {
+                sparse_done=sparse!=0;
             } else
 #endif
             if (il_on && native_mmvq_il_supported(head_type_, ndraft_, (int) n_dvocab_)) {
@@ -1144,7 +1178,7 @@ bool Dflash2Drafter::record_block(cudaStream_t cs, std::string& err, bool rope) 
                 native_mmvq(head_type_, head_w_, xq_, logits_, N_, (int) n_dvocab_, ndraft_, cs);
         }
         stamp("native_mmvq");
-        df2_topk(logits_, (int) n_dvocab_, dvocab_, ndraft_, topscratch_, topval_, toptok_, cs);
+        if(!sparse_done)df2_topk(logits_, (int) n_dvocab_, dvocab_, ndraft_, topscratch_, topval_, toptok_, cs);
         stamp("df2_topk");
         if (hs_fork) cudaStreamWaitEvent(cs, ev_hs_[1], 0);
         else gemm({"candidate_selector.hidden_projection.weight"}, {hsel_}, ndraft_, cs, sel_xq, sel_xd);
@@ -1152,6 +1186,17 @@ bool Dflash2Drafter::record_block(cudaStream_t cs, std::string& err, bool rope) 
         const auto& pred_t = find("candidate_selector.predecessor_codebook");
         const auto& succ_t = find("candidate_selector.successor_codebook");
         const bool cb_q4 = pred_t.dtype == "q4_0";
+#if defined(STRATA_HALO_Q4_BUILD) && defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906)
+        if (draft_screen_ && tree_mode_ && !tree16_mode_ && tree_sink_ && cb_q4 &&
+            ndraft_==7 && rank_==256 && ::strata::core::halo_q4_sustained()) {
+            static_assert(kDf2TopK==16 && kDf2TopBlocks>=64);
+            float* tail=reinterpret_cast<float*>(out_tok_+72);
+            df2_logits_tail_sink(logits_,(int)n_dvocab_,topval_,ndraft_,tail,cs,reinterpret_cast<float*>(topscratch_));
+            halo_joint_pick(hsel_,topval_,toptok_,blob_+pred_t.off,blob_+succ_t.off,
+                           d_meta_+16,out_tok_,out_prob_,tail,topscratch_,cs);
+            return true;
+        }
+#endif
         // Overlap tree tail-sink + df2_select_tree on cs2_ concurrently with linear df2_select on cs
         // (fn_ is dead after line 699 and disjoint from topscratch_; out_tok_[32..79] is disjoint from out_tok_[0..31]).
         const bool tree_fork = tree_mode_ && cs2_ != nullptr && ev_hs_[0] != nullptr && ev_hs_[1] != nullptr && prof_ == nullptr;
@@ -1289,7 +1334,11 @@ bool Dflash2Drafter::copy_state_from(Dflash2Drafter& src, std::string& err) {
     if (!src.context_wait(err) || !context_wait(err)) return false;
     const OnDevice on_device(device_);
     if (cudaStreamSynchronize(src.cs_) != cudaSuccess || cudaStreamSynchronize(cs_) != cudaSuccess) { err = "dflash2: sync before a state copy"; return false; }
-    const size_t ring_bytes = (size_t) kRing * (size_t) NKV_ * (size_t) HD_ * (ring_bf16_ ? sizeof(uint16_t) : sizeof(float));
+    bool compact_ring = ring_bf16_;
+#if defined(STRATA_HALO_Q4_BUILD) && defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906)
+    compact_ring = compact_ring || kernels::halo_ring_mode();
+#endif
+    const size_t ring_bytes = (size_t) kRing * (size_t) NKV_ * (size_t) HD_ * (compact_ring ? sizeof(uint16_t) : sizeof(float));
     for (int l = 0; l < L_; ++l)
         if (cudaMemcpyAsync(kring_[l], src.kring_[l], ring_bytes, cudaMemcpyDeviceToDevice, cs_) != cudaSuccess ||
             cudaMemcpyAsync(vring_[l], src.vring_[l], ring_bytes, cudaMemcpyDeviceToDevice, cs_) != cudaSuccess) { err = "dflash2: ring copy"; return false; }
@@ -2475,6 +2524,18 @@ bool Dflash2Drafter::debug_ring(std::vector<float>& kv, std::vector<int64_t>& ta
     kv.resize((size_t) L_ * 2 * per);
     tags.resize((size_t) kRing);
     if (cudaDeviceSynchronize() != cudaSuccess) { err = "dflash2: debug ring sync"; return false; }
+#if defined(STRATA_HALO_Q4_BUILD) && defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906)
+    if (!ring_bf16_ && kernels::halo_ring_mode()) {
+        std::vector<_Float16> tmp(per);
+        for (int l = 0; l < L_; ++l) for (int k = 0; k < 2; ++k) {
+            if (cudaMemcpy(tmp.data(), k ? vring_[l] : kring_[l], per * 2, cudaMemcpyDeviceToHost) != cudaSuccess) {
+                err = "dflash2: half ring copy"; return false;
+            }
+            float* dst = kv.data() + ((size_t) l * 2 + k) * per;
+            for (size_t i = 0; i < per; ++i) dst[i] = tmp[i];
+        }
+    } else
+#endif
     if (ring_bf16_) {
         std::vector<uint16_t> tmp(per);
         auto expand = [&](const void* src, float* dst) -> bool {

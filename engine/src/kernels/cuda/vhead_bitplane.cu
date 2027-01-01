@@ -721,6 +721,133 @@ __global__ void __launch_bounds__(128) vhead_stage1_tc_kernel(
 }
 #if defined(__HIPCC__) && !defined(STRATA_HIP_GFX906)
 #include "vhead_bitplane_r9700.cuh"
+#if defined(STRATA_HALO_Q4_BUILD)
+// Bit-plane stage 1 for the fixed 2048-column Q8_0 head and T=1..8.
+// Interpret each signed upper nibble as its int8 value multiplied by 16.
+// The corresponding scale loses an exact factor of 16. The sum of 32 integer
+// products fits exactly in FP32 both before and after the shift.
+#if STRATA_VHEAD_GFX11
+__device__ __forceinline__ vhr_i8x16_t halo_vword(int a, int b, int c, int d) {
+    return vhr_i8x16_t{
+        int(__builtin_amdgcn_perm(b,a,0x06040200)),int(__builtin_amdgcn_perm(b,a,0x07050301)),
+        int(__builtin_amdgcn_perm(d,c,0x06040200)),int(__builtin_amdgcn_perm(d,c,0x07050301))};
+}
+#endif
+template<int W,int B,bool Stream>
+__global__ void __launch_bounds__(B) halo_vpass(
+    const uint2* __restrict__ hi_tiled, const uint16_t* __restrict__ d_tiled,
+    const uint16_t* __restrict__ rho_sb, const Q81Block* __restrict__ xq,
+    const float* __restrict__ x_norm_sb, const float* __restrict__ x_sum,
+    int T, int32_t* __restrict__ d_max_lo, float* __restrict__ d_tile_hi,
+    unsigned long long* __restrict__ d_seed_best) {
+#if STRATA_VHEAD_GFX11
+    constexpr int Tiles=248320/16, K=64;
+    constexpr int N=W/2;
+    static_assert(W==2||W==4||W==8);
+    const int tid=threadIdx.x, warp=tid>>5, lane=tid&31;
+    const int tile=blockIdx.x*(B/32)+warp;
+    const int l=lane&15, h=lane>>4;
+    const int arow=l&(W-1);
+    const int r=tile*16+l;
+    const auto* wp=hi_tiled+tile*K*32;
+    const auto* sc=d_tiled+tile*K*16;
+    constexpr int R=K;
+    __shared__ float2 sx[W][R];
+    __shared__ vhr_i8x16_t q[W][R][2];
+    __shared__ float rn[W][8];
+    float sum[N]={};
+    if(tid<W*8)rn[tid>>3][tid&7]=(tid<T*8)?x_norm_sb[tid]:0.f;
+#pragma unroll 1
+    for(int chunk=0;chunk<K;chunk+=R){
+#pragma unroll
+        for(int i=tid;i<W*R;i+=B) {
+            const int c=i/R,j=i%R;
+            const int p=(c<T?c:0)*K+chunk+j;
+            const auto& a=xq[p];
+            const int* w=reinterpret_cast<const int*>(a.qs);
+            q[c][j][0]=halo_vword(w[0],w[1],w[2],w[3]);
+            q[c][j][1]=halo_vword(w[4],w[5],w[6],w[7]);
+            sx[c][j]=make_float2(__low2float(a.ds),8.f*x_sum[p]);
+        }
+        __syncthreads();
+#pragma unroll 8
+        for(int j=0;j<R;++j) {
+            int b=chunk+j;
+            uint2 p0,p1;
+            if constexpr(Stream){
+                typedef unsigned int pair_t __attribute__((ext_vector_type(2)));
+                const auto* v=reinterpret_cast<const pair_t*>(wp+b*32+l);
+                const pair_t lo=__builtin_nontemporal_load(v);
+                const pair_t hi=__builtin_nontemporal_load(v+16);
+                p0={lo.x,lo.y};p1={hi.x,hi.y};
+            }else{
+                p0=wp[b*32+l];p1=wp[b*32+l+16];
+            }
+            constexpr unsigned mask=0xf0f0f0f0u;
+            vhr_i8x16_t u0={int((p0.x<<4)&mask),int(p0.x&mask),int((p1.x<<4)&mask),int(p1.x&mask)};
+            vhr_i8x16_t u1={int((p0.y<<4)&mask),int(p0.y&mask),int((p1.y<<4)&mask),int(p1.y&mask)};
+            vhr_i32x8_t d={};
+            d=vhr_wmma_s8_g11(q[arow][j][0],u0,d);
+            d=vhr_wmma_s8_g11(q[arow][j][1],u1,d);
+#pragma unroll
+            for(int i=0;i<N;++i){
+                const int tc=2*i+h;
+                const int rc=l;
+                const float2 s=sx[tc][j];
+                const float sw=__half2float(__ushort_as_half(((Stream)?__builtin_nontemporal_load(sc+b*16+rc):sc[b*16+rc])));
+                sum[i]=fmaf(sw,fmaf(s.x,float(d[i]),s.y),sum[i]);
+            }
+        }
+    }
+    constexpr int M=N;
+    float high[M],lo[M],best[M];int id[M];
+#pragma unroll
+    for(int v=0;v<M;++v){high[v]=lo[v]=best[v]=-1e30f;id[v]=248319;}
+#pragma unroll
+    for(int k=0;k<N;++k){
+        const int c=2*k+h;
+        const int row=r;
+        const int v=k;
+        const uint4 rr=*reinterpret_cast<const uint4*>(rho_sb+row*8);
+        const half2* rh=reinterpret_cast<const half2*>(&rr);
+        float rad=0.f;
+#pragma unroll
+        for(int a=0;a<4;a++){
+            const float2 f=__half22float2(rh[a]);
+            rad=fmaf(f.x,rn[c][a*2],rad);
+            rad=fmaf(f.y,rn[c][a*2+1],rad);
+        }
+        const float ap=sum[k];
+        rad+=1e-3f*fabsf(ap)+1e-4f;
+        high[v]=fmaxf(high[v],ap+rad);
+        lo[v]=fmaxf(lo[v],ap-rad);
+        if(ap>best[v]||(ap==best[v]&&row<id[v])){best[v]=ap;id[v]=row;}
+    }
+#pragma unroll
+    for(int i=0;i<M;++i){
+#pragma unroll
+        for(int m=8;m;m>>=1){
+            high[i]=fmaxf(high[i],__shfl_xor(high[i],m));
+            lo[i]=fmaxf(lo[i],__shfl_xor(lo[i],m));
+            float a=__shfl_xor(best[i],m);
+            int b=__shfl_xor(id[i],m);
+            if(a>best[i]||(a==best[i]&&b<id[i])){best[i]=a;id[i]=b;}
+        }
+        const int tk=2*i+h;
+        if(l==0&&tk<T){
+            d_tile_hi[tk*Tiles+tile]=high[i];
+            atomic_max_float(d_max_lo+tk,lo[i]);
+            atomicMax(d_seed_best+tk,pack_val_row(best[i],id[i]));
+        }
+    }
+#else
+    (void)hi_tiled; (void)d_tiled; (void)rho_sb; (void)xq;
+    (void)x_norm_sb; (void)x_sum; (void)T;
+    (void)d_max_lo; (void)d_tile_hi; (void)d_seed_best;
+#endif
+}
+#endif
+
 #endif
 
 // ---- Exact dot helpers for Seed & Stage 2 ----
@@ -1176,7 +1303,26 @@ bool vhead_bitplane_argmax(BitplaneHeadHandle* h, const void* x_q8_1, int T, int
                                                                   h->d_x_norm_sb, h->d_x_sum, h->n_in, h->n_out, T,
                                                                   h->d_max_lo, h->d_tile_hi, h->d_seed_best);
         } else {
-            vhead_stage1_r97_kernel<0, 1><<<grid_s1, 128, 0, s>>>(h->hi_tiled, h->d_tiled, nullptr, h->rho_sb, xq,
+#if defined(STRATA_HALO_Q4_BUILD)
+            static const bool scan = ::strata::core::halo_q4_sustained();
+            if (scan && T>=1 && T<=8 && h->type==kTypeQ8_0 && h->n_out==248320 &&
+                h->n_in==2048 && strata::core::halo_q4_dflash2()) {
+                // Two waves per block and a streaming read for the 2048-column head.
+                static const bool stream = ::strata::core::halo_q4_sustained();
+#define GC_SCAN(W,B,NT) halo_vpass<W,B,NT><<<248320/16/(B/32),B,0,s>>>(h->hi_tiled, h->d_tiled, h->rho_sb, xq, \
+                         h->d_x_norm_sb, h->d_x_sum, T, h->d_max_lo, h->d_tile_hi, h->d_seed_best)
+#define GC_WIDTH(B,NT) do { \
+                    if (T<=2) { GC_SCAN(2,B,NT); } \
+                    else if (T<=4) { GC_SCAN(4,B,NT); } \
+                    else { GC_SCAN(8,B,NT); } \
+                } while (0)
+                if (stream) { GC_WIDTH(64,true); }
+                else { GC_WIDTH(128,false); }
+#undef GC_WIDTH
+#undef GC_SCAN
+            } else
+#endif
+                vhead_stage1_r97_kernel<0, 1><<<grid_s1, 128, 0, s>>>(h->hi_tiled, h->d_tiled, nullptr, h->rho_sb, xq,
                                                                   h->d_x_norm_sb, h->d_x_sum, h->n_in, h->n_out, T,
                                                                   h->d_max_lo, h->d_tile_hi, h->d_seed_best);
         }

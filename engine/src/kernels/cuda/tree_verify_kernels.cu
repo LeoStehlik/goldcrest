@@ -1,3 +1,6 @@
+#if defined(STRATA_HALO_Q4_BUILD) && defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906)
+#include "strata/kernels/halo_history.hpp"
+#endif
 // src/kernels/cuda/tree_verify_kernels.cu - Spec S2 UBTree + Bole/TreeWY CUDA kernels.
 //
 // Standalone compilation unit (zero edits to verify_kernels.cu / dflash2.cu / qsa_decode_attn.cu).
@@ -7,6 +10,10 @@
 #include "strata/kernels/ngram.hpp"
 #include "strata/kernels/pdl.hpp"
 #include "strata/core/emulate.hpp"
+#if defined(STRATA_HALO_Q4_BUILD) && defined(__HIPCC__)
+#include "strata/core/halo_q4.hpp"
+#include <cstdlib>
+#endif
 #include "strata/core/geometry.hpp"
 #define STRATA_Q81_FASTMATH_DIV 1
 #include "strata/kernels/q8_1_finite.hpp"
@@ -533,6 +540,94 @@ __global__ void __launch_bounds__(S) gdn_tree_out_norm_kernel(
     if constexpr (Q) tree_q8_1_store(xq, idx, yv);
 }
 
+#if defined(STRATA_HALO_Q4_BUILD) && defined(__HIPCC__)
+// Keep the current recurrent state and up to two pending branches in registers.
+// Depth-first visit order comes from the same verifier plan as the split kernel.
+__global__ void __launch_bounds__(512) halo_branch_verify(
+        const float* __restrict__ bank, const float* __restrict__ hbuf,
+        const float* __restrict__ gate, const float* __restrict__ beta,
+        float* __restrict__ y, int T, float* __restrict__ saved,
+        const float* __restrict__ z, const float* __restrict__ gamma, float eps, TreeGdnQ81* __restrict__ xq, const int32_t* __restrict__ plan) {
+    constexpr int HV=32, HK=16, DIM=128, V=4096, K=2048, C=8192;
+    const int tid=threadIdx.x, head=blockIdx.x;
+    const int row=tid/DIM, col=tid%DIM, offset=head*DIM+col;
+    const int qh=STRATA_GDN_QH(head,HK,HV);
+    __shared__ float keys[DIM], queries[DIM], kv[4][DIM], out[4][DIM];
+    __shared__ float held[8][DIM], sums[8][4];
+    float st[32], one[32]={}, two[32]={};
+#pragma unroll
+    for (int r=0; r<32; ++r) st[r]=bank[(row*32+r)*V+offset];
+    const int first=plan[0];
+    const bool wide=((first>>17)&1)!=0;
+    for(int u=0;u<T;++u){
+        const int op=plan[u];
+        const int t=op&(wide?31:15);
+        const int restore=(op>>(wide?5:4))&15;
+        const int save=(op>>(wide?9:8))&15;
+        const auto* ht=hbuf+t*C;
+        if(!row){
+            keys[col]=ht[K+qh*DIM+col];
+            queries[col]=ht[qh*DIM+col];
+        }
+        if (restore==1){
+#pragma unroll
+            for(int r=0;r<32;++r)st[r]=one[r];
+        }
+        if (restore==2){
+#pragma unroll
+            for(int r=0;r<32;++r)st[r]=two[r];
+        }
+        __syncthreads();
+        const float g=__expf(gate[t*HV+head]), b=beta[t*HV+head];
+        const float val=ht[2*K+offset];
+        float dot=0.f;
+#pragma unroll
+        for (int r=0; r<32; ++r) dot=fmaf(st[r],keys[row*32+r],dot);
+        kv[row][col]=dot;
+        __syncthreads();
+        const float key_dot=kv[0][col]+kv[1][col]+kv[2][col]+kv[3][col];
+        const float dx=(val-g*key_dot)*b;
+        if (!row) saved[t*V+offset]=dx;
+        float o=0.f;
+#pragma unroll
+        for (int r=0; r<32; ++r) {
+            st[r]=fmaf(g,st[r],keys[row*32+r]*dx);
+            o=fmaf(st[r],queries[row*32+r],o);
+        }
+        out[row][col]=o;
+        if (save==1){
+#pragma unroll
+            for(int r=0;r<32;++r)one[r]=st[r];
+        }
+        if (save==2){
+#pragma unroll
+            for(int r=0;r<32;++r)two[r]=st[r];
+        }
+        __syncthreads();
+        if (!row) held[t][col]=(out[0][col]+out[1][col]+out[2][col]+out[3][col])*rsqrtf(128.f);
+    }
+    __syncthreads();
+    for (int t=row; t<T; t+=4) {
+        float e=held[t][col]*held[t][col];
+        // Round the square before the first butterfly, as in the split kernel.
+        asm volatile("" : "+v"(e));
+#pragma unroll
+        for (int k=16; k; k>>=1) e+=__shfl_xor(e,k);
+        if (!(col&31)) sums[t][col/32]=e;
+    }
+    __syncthreads();
+    for (int t=row; t<T; t+=4) {
+        const int i=t*V+offset;
+        const float* n=sums[t];
+        const float norm=rsqrtf((n[0]+n[1]+n[2]+n[3])*(1.f/128)+eps);
+        const float val=held[t][col]*norm*gamma[col]*(1.f/(1.f+__expf(-z[i])));
+        y[i]=val;
+        tree_q8_1_store(xq,i,val);
+    }
+}
+#endif
+
+
 // ============================================================================
 // 4. QSA Tree Ancestor Cell Append (zero change to qsa_decode_attn.cu!)
 // ============================================================================
@@ -1029,6 +1124,608 @@ __global__ void __launch_bounds__(256) mtp_top4_prob_kernel(
     }
 }
 
+#if defined(STRATA_HALO_Q4_BUILD) && defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906)
+template<bool Tree>
+__global__ void __launch_bounds__(256) halo_record_history(
+        HaloHistory* __restrict__ rec, const float* __restrict__ hbuf, int steps,
+        const float* __restrict__ gate, const float* __restrict__ saved,
+        const int32_t* __restrict__ path) {
+    constexpr int HV=32, HK=16, DIM=128, V=4096, K=2048, C=8192;
+    const int layer=blockIdx.y, head=blockIdx.x;
+    const int qh=STRATA_GDN_QH(head,HK,HV);
+    auto& p=rec[layer*HV+head];
+    const int n=path[0], k=p.count, tid=threadIdx.x;
+    if (k<0 || k>7 || n<0 || n>8) __builtin_trap();
+    const int q=tid/32, x=tid&31;
+    if(q<n) {
+        const int t=layer*steps+(Tree?path[q+2]:q);
+        if(!x)p.decay[k+q]=__expf(gate[t*HV+head]);
+        *reinterpret_cast<float4*>(p.key[k+q]+4*x)=
+            *reinterpret_cast<const float4*>(hbuf+t*C+K+qh*DIM+4*x);
+        *reinterpret_cast<float4*>(p.change[k+q]+4*x)=
+            *reinterpret_cast<const float4*>(saved+t*V+head*DIM+4*x);
+    }
+    __syncthreads();
+    if(!tid)p.count=k+n;
+}
+
+// Each wave owns 32 rows of the state at a fixed group of 32 columns.
+// Replay the saved FMA sequence, preserving every FP32 rounding point.
+template<int Mode>
+__device__ __forceinline__ void halo_read_history(
+        float (&st)[32], float* __restrict__ bank,
+        HaloHistory* __restrict__ history, int limit) {
+    const int tid=threadIdx.x, row=tid/128, col=tid%128, head=blockIdx.x;
+    const int off=head*128+col;
+    auto& p=history[head];
+    const int n=p.count;
+    if (n<0 || n>15) __builtin_trap();
+#pragma unroll
+    for(int r=0;r<32;++r)st[r]=bank[(row*32+r)*4096+off];
+    __shared__ float pk[Mode==0?15:1][128];
+    if constexpr(Mode==0){
+        for(int i=tid;i<n*128;i+=512)pk[i/128][i%128]=p.key[i/128][i%128];
+    }
+    __syncthreads();
+    int r0=row*32;
+    if constexpr(Mode==2) r0=__builtin_amdgcn_readfirstlane(r0);
+#pragma unroll 1
+    for(int j=0;j<n;++j) {
+        const float g=p.decay[j], dx=p.change[j][col];
+#pragma unroll
+        for(int r=0;r<32;++r) {
+            const float key=Mode==0?pk[j][r0+r]:p.key[j][r0+r];
+            st[r]=fmaf(g,st[r],key*dx);
+        }
+    }
+    if(n>=limit){
+#pragma unroll
+        for(int r=0;r<32;++r)bank[(row*32+r)*4096+off]=st[r];
+        if(!tid)p.count=0;
+    }
+}
+
+__global__ void __launch_bounds__(512) halo_finish_history(
+        float* __restrict__ bank, int64_t stride, HaloHistory* __restrict__ history) {
+    auto* p=history+blockIdx.y*32;
+    if(p[blockIdx.x].count<=0) return;
+    float st[32];
+    halo_read_history<0>(st,bank+blockIdx.y*stride,p,1);
+}
+// One workgroup per value head handles a whole straight speculative window.
+// Save the FP32 corrections before scaling the outputs, so commit can replay
+// exactly the accepted prefix. The four partial sums stay in row order.
+template<int Mode>
+__global__ void __launch_bounds__(512) halo_linear_history_verify(
+        float* __restrict__ bank, const float* __restrict__ hbuf,
+        const float* __restrict__ gate, const float* __restrict__ beta,
+        float* __restrict__ y, int T, float* __restrict__ saved,
+        const float* __restrict__ z, const float* __restrict__ gamma, float eps, TreeGdnQ81* __restrict__ xq, HaloHistory* __restrict__ history, int limit) {
+    constexpr int HV=32, HK=16, DIM=128, V=4096, K=2048, C=8192;
+    const int tid=threadIdx.x, head=blockIdx.x;
+    const int row=tid/DIM, col=tid%DIM, offset=head*DIM+col;
+    const int qh=STRATA_GDN_QH(head,HK,HV);
+    __shared__ float keys[DIM], queries[DIM], kv[4][DIM], out[4][DIM];
+    __shared__ float held[8][DIM], sums[8][4];
+    float st[32];
+    halo_read_history<Mode>(st,bank,history,limit);
+    for (int t=0; t<T; ++t) {
+        const auto* ht=hbuf+t*C;
+        if (!row) {
+            keys[col]=ht[K+qh*DIM+col];
+            queries[col]=ht[qh*DIM+col];
+        }
+        __syncthreads();
+        const float g=__expf(gate[t*HV+head]), b=beta[t*HV+head];
+        const float val=ht[2*K+offset];
+        float dot=0.f;
+#pragma unroll
+        for (int r=0; r<32; ++r) dot=fmaf(st[r],keys[row*32+r],dot);
+        kv[row][col]=dot;
+        __syncthreads();
+        const float key_dot=kv[0][col]+kv[1][col]+kv[2][col]+kv[3][col];
+        const float dx=(val-g*key_dot)*b;
+        if (!row) saved[t*V+offset]=dx;
+        float o=0.f;
+#pragma unroll
+        for (int r=0; r<32; ++r) {
+            st[r]=fmaf(g,st[r],keys[row*32+r]*dx);
+            o=fmaf(st[r],queries[row*32+r],o);
+        }
+        out[row][col]=o;
+        __syncthreads();
+        if (!row) held[t][col]=(out[0][col]+out[1][col]+out[2][col]+out[3][col])*rsqrtf(128.f);
+    }
+    __syncthreads();
+    for (int t=row; t<T; t+=4) {
+        float e=held[t][col]*held[t][col];
+        // Round the square before the first butterfly, as in the split kernel.
+        asm volatile("" : "+v"(e));
+#pragma unroll
+        for (int k=16; k; k>>=1) e+=__shfl_xor(e,k);
+        if (!(col&31)) sums[t][col/32]=e;
+    }
+    __syncthreads();
+    for (int t=row; t<T; t+=4) {
+        const int i=t*V+offset;
+        const float* n=sums[t];
+        const float norm=rsqrtf((n[0]+n[1]+n[2]+n[3])*(1.f/128)+eps);
+        const float val=held[t][col]*norm*gamma[col]*(1.f/(1.f+__expf(-z[i])));
+        y[i]=val;
+        tree_q8_1_store(xq,i,val);
+    }
+}
+// Keep the current recurrent state and up to two pending branches in registers.
+// Depth-first visit order comes from the same verifier plan as the split kernel.
+template<int Mode>
+__global__ void __launch_bounds__(512) halo_branch_history_verify(
+        float* __restrict__ bank, const float* __restrict__ hbuf,
+        const float* __restrict__ gate, const float* __restrict__ beta,
+        float* __restrict__ y, int T, float* __restrict__ saved,
+        const float* __restrict__ z, const float* __restrict__ gamma, float eps, TreeGdnQ81* __restrict__ xq, const int32_t* __restrict__ plan, HaloHistory* __restrict__ history, int limit) {
+    constexpr int HV=32, HK=16, DIM=128, V=4096, K=2048, C=8192;
+    const int tid=threadIdx.x, head=blockIdx.x;
+    const int row=tid/DIM, col=tid%DIM, offset=head*DIM+col;
+    const int qh=STRATA_GDN_QH(head,HK,HV);
+    __shared__ float keys[DIM], queries[DIM], kv[4][DIM], out[4][DIM];
+    __shared__ float held[8][DIM], sums[8][4];
+    float st[32], one[32]={}, two[32]={};
+    halo_read_history<Mode>(st,bank,history,limit);
+    const int first=plan[0];
+    const bool wide=((first>>17)&1)!=0;
+    for(int u=0;u<T;++u){
+        const int op=plan[u];
+        const int t=op&(wide?31:15);
+        const int restore=(op>>(wide?5:4))&15;
+        const int save=(op>>(wide?9:8))&15;
+        const auto* ht=hbuf+t*C;
+        if(!row){
+            keys[col]=ht[K+qh*DIM+col];
+            queries[col]=ht[qh*DIM+col];
+        }
+        if (restore==1){
+#pragma unroll
+            for(int r=0;r<32;++r)st[r]=one[r];
+        }
+        if (restore==2){
+#pragma unroll
+            for(int r=0;r<32;++r)st[r]=two[r];
+        }
+        __syncthreads();
+        const float g=__expf(gate[t*HV+head]), b=beta[t*HV+head];
+        const float val=ht[2*K+offset];
+        float dot=0.f;
+#pragma unroll
+        for (int r=0; r<32; ++r) dot=fmaf(st[r],keys[row*32+r],dot);
+        kv[row][col]=dot;
+        __syncthreads();
+        const float key_dot=kv[0][col]+kv[1][col]+kv[2][col]+kv[3][col];
+        const float dx=(val-g*key_dot)*b;
+        if (!row) saved[t*V+offset]=dx;
+        float o=0.f;
+#pragma unroll
+        for (int r=0; r<32; ++r) {
+            st[r]=fmaf(g,st[r],keys[row*32+r]*dx);
+            o=fmaf(st[r],queries[row*32+r],o);
+        }
+        out[row][col]=o;
+        if (save==1){
+#pragma unroll
+            for(int r=0;r<32;++r)one[r]=st[r];
+        }
+        if (save==2){
+#pragma unroll
+            for(int r=0;r<32;++r)two[r]=st[r];
+        }
+        __syncthreads();
+        if (!row) held[t][col]=(out[0][col]+out[1][col]+out[2][col]+out[3][col])*rsqrtf(128.f);
+    }
+    __syncthreads();
+    for (int t=row; t<T; t+=4) {
+        float e=held[t][col]*held[t][col];
+        // Round the square before the first butterfly, as in the split kernel.
+        asm volatile("" : "+v"(e));
+#pragma unroll
+        for (int k=16; k; k>>=1) e+=__shfl_xor(e,k);
+        if (!(col&31)) sums[t][col/32]=e;
+    }
+    __syncthreads();
+    for (int t=row; t<T; t+=4) {
+        const int i=t*V+offset;
+        const float* n=sums[t];
+        const float norm=rsqrtf((n[0]+n[1]+n[2]+n[3])*(1.f/128)+eps);
+        const float val=held[t][col]*norm*gamma[col]*(1.f/(1.f+__expf(-z[i])));
+        y[i]=val;
+        tree_q8_1_store(xq,i,val);
+    }
+}
+
+#endif
+
+#if defined(STRATA_HALO_Q4_BUILD) && defined(__HIPCC__)
+// Share one workgroup between temporal filtering and recurrent evaluation.
+// One quarter each computes the queries, keys and values of this value head.
+// The original GDN pairing may associate more than one head with the same
+// query and key. Only the first of those heads publishes them to the session.
+struct HaloConvolution {
+    float val[8][3][128];
+    float sum[8][2][4];
+};
+template<bool Tree, bool Round, bool StoreFull>
+__device__ __forceinline__ void halo_filter_history(
+        HaloConvolution& u, float* __restrict__ hbuf,
+        const float* __restrict__ hist, const float* __restrict__ qkv,
+        const float* __restrict__ weight, int T, float eps, const int32_t* __restrict__ parent) {
+    constexpr int DIM=128, C=8192, K=2048;
+    const int row=threadIdx.x/DIM, col=threadIdx.x%DIM, head=blockIdx.x;
+    const int qh=STRATA_GDN_QH(head,16,32);
+    const int c=(row==2?2*K+head*DIM:row*K+qh*DIM)+col;
+    if (row<3) {
+        const float4 weights=*reinterpret_cast<const float4*>(weight+4*c);
+        float a=hist[3*c],b=hist[3*c+1],d=hist[3*c+2];
+#pragma unroll 1
+        for (int t=0;t<T;++t) {
+            const float x=qkv[C*t+c];
+            if constexpr(Tree){
+                const int p1=parent[t],p2=p1<0?-1:parent[p1],p3=p2<0?-1:parent[p2];
+                a=p3>=0?qkv[C*p3+c]:hist[3*c+(p2>=0?2:p1>=0?1:0)];
+                b=p2>=0?qkv[C*p2+c]:hist[3*c+(p1>=0?2:1)];
+                d=p1>=0?qkv[C*p1+c]:hist[3*c+2];
+            }
+            const float dot=a*weights.x+b*weights.y+d*weights.z+x*weights.w;
+            const float y=dot/(1.f+__expf(-dot));
+            u.val[t][row][col]=y;
+            if(row<2){
+                float e=y*y;
+                if constexpr(Round) asm volatile("" : "+v"(e));
+#pragma unroll
+                for(int s=16;s;s>>=1)e+=__shfl_xor(e,s);
+                if(!(col&31))u.sum[t][row][col/32]=e;
+            }else if constexpr(StoreFull) hbuf[t*C+c]=y;
+            if constexpr(!Tree){a=b;b=d;d=x;}
+        }
+    }
+    __syncthreads();
+#if defined(STRATA_GDN_PAIR_GROUPED)
+    const bool owner=(head&1)==0;
+#else
+    const bool owner=head<16;
+#endif
+    const int r=row%2, h=r*K+qh*DIM+col;
+    for(int t=row/2;t<T;t+=2) {
+        const auto* p=u.sum[t][r];
+        const float v=u.val[t][r][col]*rsqrtf(p[0]+p[1]+p[2]+p[3]+eps);
+        u.val[t][r][col]=v;
+        if(owner&&(StoreFull||r==1)) hbuf[t*C+h]=v;
+    }
+}
+
+// One workgroup per value head handles a whole straight speculative window.
+// Save the FP32 corrections before scaling the outputs, so commit can replay
+// exactly the accepted prefix. The four partial sums stay in row order.
+template<int Mode, bool Round, bool Early, bool StoreFull>
+__global__ void __launch_bounds__(512) halo_linear_combined_verify(
+        float* __restrict__ bank, float* __restrict__ hbuf,
+        const float* __restrict__ gate, const float* __restrict__ beta,
+        float* __restrict__ y, int T, float* __restrict__ saved,
+        const float* __restrict__ z, const float* __restrict__ gamma, float eps, TreeGdnQ81* __restrict__ xq, HaloHistory* __restrict__ history, int limit,
+        const float* __restrict__ hist, const float* __restrict__ qkv,
+        const float* __restrict__ weight, const int32_t* __restrict__ parent) {
+    constexpr int HV=32, DIM=128, V=4096;
+    const int tid=threadIdx.x, head=blockIdx.x;
+    const int row=tid/DIM, col=tid%DIM, offset=head*DIM+col;
+    __shared__ float kv[4][DIM], out[4][DIM];
+    __shared__ float held[8][DIM], sums[8][4];
+    float st[32];
+    __shared__ HaloConvolution cv;
+    if constexpr(Early) halo_filter_history<false,Round,StoreFull>(cv,hbuf,hist,qkv,weight,T,eps,parent);
+    halo_read_history<Mode>(st,bank,history,limit);
+    if constexpr(!Early) halo_filter_history<false,Round,StoreFull>(cv,hbuf,hist,qkv,weight,T,eps,parent);
+    for (int t=0; t<T; ++t) {
+        const auto* keys=cv.val[t][1];
+        const auto* queries=cv.val[t][0];
+        __syncthreads();
+        const float g=__expf(gate[t*HV+head]), b=beta[t*HV+head];
+        const float val=cv.val[t][2][col];
+        float dot=0.f;
+#pragma unroll
+        for (int r=0; r<32; ++r) dot=fmaf(st[r],keys[row*32+r],dot);
+        kv[row][col]=dot;
+        __syncthreads();
+        const float key_dot=kv[0][col]+kv[1][col]+kv[2][col]+kv[3][col];
+        const float dx=(val-g*key_dot)*b;
+        if (!row) saved[t*V+offset]=dx;
+        float o=0.f;
+#pragma unroll
+        for (int r=0; r<32; ++r) {
+            st[r]=fmaf(g,st[r],keys[row*32+r]*dx);
+            o=fmaf(st[r],queries[row*32+r],o);
+        }
+        out[row][col]=o;
+        __syncthreads();
+        if (!row) held[t][col]=(out[0][col]+out[1][col]+out[2][col]+out[3][col])*rsqrtf(128.f);
+    }
+    __syncthreads();
+    for (int t=row; t<T; t+=4) {
+        float e=held[t][col]*held[t][col];
+        // Round the square before the first butterfly, as in the split kernel.
+        asm volatile("" : "+v"(e));
+#pragma unroll
+        for (int k=16; k; k>>=1) e+=__shfl_xor(e,k);
+        if (!(col&31)) sums[t][col/32]=e;
+    }
+    __syncthreads();
+    for (int t=row; t<T; t+=4) {
+        const int i=t*V+offset;
+        const float* n=sums[t];
+        const float norm=rsqrtf((n[0]+n[1]+n[2]+n[3])*(1.f/128)+eps);
+        const float val=held[t][col]*norm*gamma[col]*(1.f/(1.f+__expf(-z[i])));
+        y[i]=val;
+        tree_q8_1_store(xq,i,val);
+    }
+}
+
+// Keep the current recurrent state and up to two pending branches in registers.
+// Depth-first visit order comes from the same verifier plan as the split kernel.
+template<int Mode, bool Round, bool Early, bool StoreFull>
+__global__ void __launch_bounds__(512) halo_branch_combined_verify(
+        float* __restrict__ bank, float* __restrict__ hbuf,
+        const float* __restrict__ gate, const float* __restrict__ beta,
+        float* __restrict__ y, int T, float* __restrict__ saved,
+        const float* __restrict__ z, const float* __restrict__ gamma, float eps, TreeGdnQ81* __restrict__ xq, const int32_t* __restrict__ plan, HaloHistory* __restrict__ history, int limit,
+        const float* __restrict__ hist, const float* __restrict__ qkv,
+        const float* __restrict__ weight, const int32_t* __restrict__ parent) {
+    constexpr int HV=32, DIM=128, V=4096;
+    const int tid=threadIdx.x, head=blockIdx.x;
+    const int row=tid/DIM, col=tid%DIM, offset=head*DIM+col;
+    __shared__ float kv[4][DIM], out[4][DIM];
+    __shared__ float held[8][DIM], sums[8][4];
+    float st[32], one[32]={}, two[32]={};
+    __shared__ HaloConvolution cv;
+    if constexpr(Early) halo_filter_history<true,Round,StoreFull>(cv,hbuf,hist,qkv,weight,T,eps,parent);
+    halo_read_history<Mode>(st,bank,history,limit);
+    if constexpr(!Early) halo_filter_history<true,Round,StoreFull>(cv,hbuf,hist,qkv,weight,T,eps,parent);
+    const int first=plan[0];
+    const bool wide=((first>>17)&1)!=0;
+    for(int u=0;u<T;++u){
+        const int op=plan[u];
+        const int t=op&(wide?31:15);
+        const int restore=(op>>(wide?5:4))&15;
+        const int save=(op>>(wide?9:8))&15;
+        const auto* keys=cv.val[t][1];
+        const auto* queries=cv.val[t][0];
+        if (restore==1){
+#pragma unroll
+            for(int r=0;r<32;++r)st[r]=one[r];
+        }
+        if (restore==2){
+#pragma unroll
+            for(int r=0;r<32;++r)st[r]=two[r];
+        }
+        __syncthreads();
+        const float g=__expf(gate[t*HV+head]), b=beta[t*HV+head];
+        const float val=cv.val[t][2][col];
+        float dot=0.f;
+#pragma unroll
+        for (int r=0; r<32; ++r) dot=fmaf(st[r],keys[row*32+r],dot);
+        kv[row][col]=dot;
+        __syncthreads();
+        const float key_dot=kv[0][col]+kv[1][col]+kv[2][col]+kv[3][col];
+        const float dx=(val-g*key_dot)*b;
+        if (!row) saved[t*V+offset]=dx;
+        float o=0.f;
+#pragma unroll
+        for (int r=0; r<32; ++r) {
+            st[r]=fmaf(g,st[r],keys[row*32+r]*dx);
+            o=fmaf(st[r],queries[row*32+r],o);
+        }
+        out[row][col]=o;
+        if (save==1){
+#pragma unroll
+            for(int r=0;r<32;++r)one[r]=st[r];
+        }
+        if (save==2){
+#pragma unroll
+            for(int r=0;r<32;++r)two[r]=st[r];
+        }
+        __syncthreads();
+        if (!row) held[t][col]=(out[0][col]+out[1][col]+out[2][col]+out[3][col])*rsqrtf(128.f);
+    }
+    __syncthreads();
+    for (int t=row; t<T; t+=4) {
+        float e=held[t][col]*held[t][col];
+        // Round the square before the first butterfly, as in the split kernel.
+        asm volatile("" : "+v"(e));
+#pragma unroll
+        for (int k=16; k; k>>=1) e+=__shfl_xor(e,k);
+        if (!(col&31)) sums[t][col/32]=e;
+    }
+    __syncthreads();
+    for (int t=row; t<T; t+=4) {
+        const int i=t*V+offset;
+        const float* n=sums[t];
+        const float norm=rsqrtf((n[0]+n[1]+n[2]+n[3])*(1.f/128)+eps);
+        const float val=held[t][col]*norm*gamma[col]*(1.f/(1.f+__expf(-z[i])));
+        y[i]=val;
+        tree_q8_1_store(xq,i,val);
+    }
+}
+
+// One workgroup per value head handles a whole straight speculative window.
+// Save the FP32 corrections before scaling the outputs, so commit can replay
+// exactly the accepted prefix. The four partial sums stay in row order.
+__global__ void __launch_bounds__(512) halo_linear_wave_verify(
+        float* __restrict__ bank, float* __restrict__ hbuf,
+        const float* __restrict__ gate, const float* __restrict__ beta,
+        float* __restrict__ y, int T, float* __restrict__ saved,
+        const float* __restrict__ z, const float* __restrict__ gamma, float eps, TreeGdnQ81* __restrict__ xq, HaloHistory* __restrict__ history, int limit,
+        const float* __restrict__ hist, const float* __restrict__ qkv,
+        const float* __restrict__ weight, const int32_t* __restrict__ parent) {
+    constexpr int HV=32, DIM=128, V=4096;
+    const int tid=threadIdx.x, head=blockIdx.x;
+    const int row=tid/DIM, col=tid%DIM, offset=head*DIM+col;
+    __shared__ float kv[2][4][DIM], out[8][4][DIM];
+    __shared__ float held[8][DIM], sums[8][4];
+    float st[32];
+    __shared__ HaloConvolution cv;
+    halo_read_history<1>(st,bank,history,limit);
+    halo_filter_history<false,false,true>(cv,hbuf,hist,qkv,weight,T,eps,parent);
+    __syncthreads();
+#pragma unroll 1
+    for (int t=0; t<T; ++t) {
+        const auto* keys=cv.val[t][1];
+        const auto* queries=cv.val[t][0];
+        const int u=t;
+        const float g=__expf(gate[t*HV+head]), b=beta[t*HV+head];
+        const float val=cv.val[t][2][col];
+        float dot=0.f;
+        const int lane=col%32;
+        float own_key=keys[32*row+lane];
+        float own_query=queries[32*row+lane];
+        float regkey[32],regq[32];
+#pragma unroll
+        for(int r=0;r<32;++r){
+            regkey[r]=__int_as_float(__builtin_amdgcn_readlane(__float_as_int(own_key),r));
+            regq[r]=__int_as_float(__builtin_amdgcn_readlane(__float_as_int(own_query),r));
+        }
+#pragma unroll
+        for (int r=0; r<32; ++r) dot=fmaf(st[r],regkey[r],dot);
+        // The barrier in the next iteration precedes any reuse of this copy.
+        // Partial outputs have their own row for every visited node.
+        auto& kd=kv[u&1];
+        kd[row][col]=dot;
+        __syncthreads();
+        const float key_dot=kd[0][col]+kd[1][col]+kd[2][col]+kd[3][col];
+        const float dx=(val-g*key_dot)*b;
+        if (!row) saved[t*V+offset]=dx;
+        float o=0.f;
+#pragma unroll
+        for (int r=0; r<32; ++r) {
+            st[r]=fmaf(g,st[r],regkey[r]*dx);
+            o=fmaf(st[r],regq[r],o);
+        }
+        out[t][row][col]=o;
+    }
+    __syncthreads();
+    for (int t=row; t<T; t+=4) {
+        const auto& d=out[t];
+        held[t][col]=(d[0][col]+d[1][col]+d[2][col]+d[3][col])*rsqrtf(128.f);
+        float e=held[t][col]*held[t][col];
+        // Round the square before the first butterfly, as in the split kernel.
+        asm volatile("" : "+v"(e));
+#pragma unroll
+        for (int k=16; k; k>>=1) e+=__shfl_xor(e,k);
+        if (!(col&31)) sums[t][col/32]=e;
+    }
+    __syncthreads();
+    for (int t=row; t<T; t+=4) {
+        const int i=t*V+offset;
+        const float* n=sums[t];
+        const float norm=rsqrtf((n[0]+n[1]+n[2]+n[3])*(1.f/128)+eps);
+        const float val=held[t][col]*norm*gamma[col]*(1.f/(1.f+__expf(-z[i])));
+        y[i]=val;
+        tree_q8_1_store(xq,i,val);
+    }
+}
+
+// Keep the current recurrent state and up to two pending branches in registers.
+// Depth-first visit order comes from the same verifier plan as the split kernel.
+__global__ void __launch_bounds__(512) halo_branch_wave_verify(
+        float* __restrict__ bank, float* __restrict__ hbuf,
+        const float* __restrict__ gate, const float* __restrict__ beta,
+        float* __restrict__ y, int T, float* __restrict__ saved,
+        const float* __restrict__ z, const float* __restrict__ gamma, float eps, TreeGdnQ81* __restrict__ xq, const int32_t* __restrict__ plan, HaloHistory* __restrict__ history, int limit,
+        const float* __restrict__ hist, const float* __restrict__ qkv,
+        const float* __restrict__ weight, const int32_t* __restrict__ parent) {
+    constexpr int HV=32, DIM=128, V=4096;
+    const int tid=threadIdx.x, head=blockIdx.x;
+    const int row=tid/DIM, col=tid%DIM, offset=head*DIM+col;
+    __shared__ float kv[2][4][DIM], out[8][4][DIM];
+    __shared__ float held[8][DIM], sums[8][4];
+    float st[32], one[32]={}, two[32]={};
+    __shared__ HaloConvolution cv;
+    halo_read_history<1>(st,bank,history,limit);
+    halo_filter_history<true,false,true>(cv,hbuf,hist,qkv,weight,T,eps,parent);
+    __syncthreads();
+    const int first=plan[0];
+    const bool wide=((first>>17)&1)!=0;
+#pragma unroll 1
+    for(int u=0;u<T;++u){
+        const int op=plan[u];
+        const int t=op&(wide?31:15);
+        const int restore=(op>>(wide?5:4))&15;
+        const int save=(op>>(wide?9:8))&15;
+        const auto* keys=cv.val[t][1];
+        const auto* queries=cv.val[t][0];
+        if (restore==1){
+#pragma unroll
+            for(int r=0;r<32;++r)st[r]=one[r];
+        }
+        if (restore==2){
+#pragma unroll
+            for(int r=0;r<32;++r)st[r]=two[r];
+        }
+        const float g=__expf(gate[t*HV+head]), b=beta[t*HV+head];
+        const float val=cv.val[t][2][col];
+        float dot=0.f;
+        const int lane=col%32;
+        float own_key=keys[32*row+lane];
+        float own_query=queries[32*row+lane];
+        float regkey[32],regq[32];
+#pragma unroll
+        for(int r=0;r<32;++r){
+            regkey[r]=__int_as_float(__builtin_amdgcn_readlane(__float_as_int(own_key),r));
+            regq[r]=__int_as_float(__builtin_amdgcn_readlane(__float_as_int(own_query),r));
+        }
+#pragma unroll
+        for (int r=0; r<32; ++r) dot=fmaf(st[r],regkey[r],dot);
+        // The barrier in the next iteration precedes any reuse of this copy.
+        // Partial outputs have their own row for every visited node.
+        auto& kd=kv[u&1];
+        kd[row][col]=dot;
+        __syncthreads();
+        const float key_dot=kd[0][col]+kd[1][col]+kd[2][col]+kd[3][col];
+        const float dx=(val-g*key_dot)*b;
+        if (!row) saved[t*V+offset]=dx;
+        float o=0.f;
+#pragma unroll
+        for (int r=0; r<32; ++r) {
+            st[r]=fmaf(g,st[r],regkey[r]*dx);
+            o=fmaf(st[r],regq[r],o);
+        }
+        out[t][row][col]=o;
+        if (save==1){
+#pragma unroll
+            for(int r=0;r<32;++r)one[r]=st[r];
+        }
+        if (save==2){
+#pragma unroll
+            for(int r=0;r<32;++r)two[r]=st[r];
+        }
+    }
+    __syncthreads();
+    for (int t=row; t<T; t+=4) {
+        const auto& d=out[t];
+        held[t][col]=(d[0][col]+d[1][col]+d[2][col]+d[3][col])*rsqrtf(128.f);
+        float e=held[t][col]*held[t][col];
+        // Round the square before the first butterfly, as in the split kernel.
+        asm volatile("" : "+v"(e));
+#pragma unroll
+        for (int k=16; k; k>>=1) e+=__shfl_xor(e,k);
+        if (!(col&31)) sums[t][col/32]=e;
+    }
+    __syncthreads();
+    for (int t=row; t<T; t+=4) {
+        const int i=t*V+offset;
+        const float* n=sums[t];
+        const float norm=rsqrtf((n[0]+n[1]+n[2]+n[3])*(1.f/128)+eps);
+        const float val=held[t][col]*norm*gamma[col]*(1.f/(1.f+__expf(-z[i])));
+        y[i]=val;
+        tree_q8_1_store(xq,i,val);
+    }
+}
+
+#endif
 }  // namespace
 
 void df2_logits_tail_sink(const float* logits, int n_vocab, const float* topval, int rows,
@@ -1104,6 +1801,14 @@ void gdn_tree_wy_norm(const float* state, const float* hbuf, int C, const float*
     cudaStream_t cs = static_cast<cudaStream_t>(stream);
     const dim3 dfs_grid((unsigned) h_v, (unsigned) (S / kTreeDfsCols));
 #if defined(STRATA_HALO_Q4_BUILD) && defined(__HIPCC__)
+    static const bool branch = ::strata::core::halo_q4_sustained();
+    if (branch && saved_delta && xq_q8_1 && T <= 8 && h_k == 16 && h_v == 32 && C == 8192 &&
+        strata::core::halo_q4_dflash2()) {
+        halo_branch_verify<<<32,512,0,cs>>>(state, hbuf, gate, beta, y, T, saved_delta, z, gamma,
+                                              eps, static_cast<TreeGdnQ81*>(xq_q8_1), d_dfs_ops);
+        check("halo_branch_verify");
+        return;
+    }
     if (saved_delta && T <= kTreeMaxT) {
         launch_pdl(gdn_tree_dfs_split8_kernel<2, true>, dfs_grid, dim3(32), 0, cs,
                    state, hbuf, C, gate, beta, y, h_k, h_v, T, d_dfs_ops, saved_delta);
@@ -1158,6 +1863,69 @@ void qsa_tree_append_ancestors(int32_t* sel, const int32_t* step_in, int32_t* st
 }
 
 #if defined(STRATA_HALO_Q4_BUILD) && defined(__HIPCC__)
+void halo_history_finish(float* bank, int64_t stride, void* records, int layers, void* stream) {
+    auto* hist = static_cast<HaloHistory*>(records);
+    halo_finish_history<<<dim3(32, layers), 512, 0, static_cast<cudaStream_t>(stream)>>>(bank, stride, hist);
+    check("halo_finish_history");
+}
+
+void halo_history_verify(float* bank, const float* h, const float* gate, const float* beta,
+                         float* y, int T, float* saved, const float* z, const float* gamma, float eps,
+                         void* xq, const int32_t* plan, void* records, void* stream) {
+    auto* hist = static_cast<HaloHistory*>(records);
+    auto* out = static_cast<TreeGdnQ81*>(xq);
+    cudaStream_t cs = static_cast<cudaStream_t>(stream);
+    if (plan) {
+        halo_branch_history_verify<1><<<32, 512, 0, cs>>>(
+            bank, h, gate, beta, y, T, saved, z, gamma, eps, out, plan, hist, halo_history_limit());
+    } else {
+        halo_linear_history_verify<1><<<32, 512, 0, cs>>>(
+            bank, h, gate, beta, y, T, saved, z, gamma, eps, out, hist, halo_history_limit());
+    }
+    check("halo_history_verify");
+}
+
+void halo_combined_verify(float* bank, float* h, const float* gate, const float* beta,
+                          float* y, int T, float* saved, const float* z, const float* gamma, float eps,
+                          void* xq, const int32_t* plan, void* records, void* stream,
+                          const float* conv, const float* qkv, const float* weights, const int32_t* parents) {
+    auto* hist = static_cast<HaloHistory*>(records);
+    auto* out = static_cast<TreeGdnQ81*>(xq);
+    cudaStream_t cs = static_cast<cudaStream_t>(stream);
+    static const bool wave_short = ::strata::core::halo_q4_sustained();
+    if (wave_short && plan) {
+        halo_branch_wave_verify<<<32,512,0,cs>>>(
+            bank,h,gate,beta,y,T,saved,z,gamma,eps,out,plan,hist,halo_history_limit(),conv,qkv,weights,parents);
+    } else if (wave_short) {
+        halo_linear_wave_verify<<<32,512,0,cs>>>(
+            bank,h,gate,beta,y,T,saved,z,gamma,eps,out,hist,halo_history_limit(),conv,qkv,weights,nullptr);
+    } else if (plan) {
+        halo_branch_combined_verify<1,false,false,true><<<32,512,0,cs>>>(
+            bank,h,gate,beta,y,T,saved,z,gamma,eps,out,plan,hist,halo_history_limit(),conv,qkv,weights,parents);
+    } else {
+        halo_linear_combined_verify<1,false,false,true><<<32,512,0,cs>>>(
+            bank,h,gate,beta,y,T,saved,z,gamma,eps,out,hist,halo_history_limit(),conv,qkv,weights,nullptr);
+    }
+    check("halo_combined_verify");
+}
+
+void halo_history_accept(float* bank, int64_t stride, const float* qkv, const float* h,
+                         const float* gate, const float* saved, int max_t, const int32_t* path,
+                         bool tree, void* records, void* stream) {
+    auto* hist = static_cast<HaloHistory*>(records);
+    cudaStream_t cs = static_cast<cudaStream_t>(stream);
+    // Convolution history remains eager. Only the matrix update is deferred.
+    if (tree) {
+        gdn_tree_conv_commit_layers_kernel<<<dim3(32,30),256,0,cs>>>(
+            bank, stride, 128*32*128, qkv, max_t*8192, 8192, path);
+        halo_record_history<true><<<dim3(32,30),256,0,cs>>>(hist,h,max_t,gate,saved,path);
+    } else {
+        halo_gdn_apply(bank,stride,qkv,h,gate,nullptr,max_t,path,stream);
+        halo_record_history<false><<<dim3(32,30),256,0,cs>>>(hist,h,max_t,gate,saved,path);
+    }
+    check("halo_history_accept");
+}
+
 void halo_gdn_linear_state(float* state, int64_t state_stride, const float* h, const float* gate,
                            const float* saved_delta, int max_t, const int32_t* keep, void* stream) {
     constexpr int tiles = S * 32 * S / (kReplayRows * kReplayCols);
