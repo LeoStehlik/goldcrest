@@ -238,14 +238,20 @@ def qwen4_settings(cfg, a, state):
     env.update(STRATA_HALO_Q4_DEFER_IDLE_SAVE="1", STRATA_SESSION_READ="async", STRATA_SESSION_SCOPE=scope)
 
 
-def dflash2_vocab():
+def dflash2_vocab(projected=False):
     """IDs only. The target still considers the entire 248,320-row vocabulary."""
-    return struct.pack("<65536i", *range(65536)) + struct.pack("<1320i", *range(247000, 248320))
+    count = 98304 if projected else 65536
+    return struct.pack(f"<{count}i", *range(count)) + struct.pack("<1320i", *range(247000, 248320))
 
 
 def dflash2_settings(cfg, info, pack, state):
     require(pack, info["pack_sha256"])
-    data = dflash2_vocab()
+    projected = info["env"].get("GOLDCREST_Q4_SUSTAIN") == "1"
+    if projected:
+        if info.get("projection") != "data/qwen4-draft-r256.bin":
+            raise SystemExit("Incorrect DFlash2 projection path")
+        projection = require(ROOT / info["projection"], info["projection_sha256"], info["projection_bytes"])
+    data = dflash2_vocab(projected)
     if hashlib.sha256(data).hexdigest() != info["vocab_sha256"]:
         raise SystemExit("Incorrect DFlash2 draft vocabulary")
     vocab = state / "dflash2-vocab.bin"
@@ -258,11 +264,14 @@ def dflash2_settings(cfg, info, pack, state):
     args.extend(["--draft", "dflash2", "--draft-model", str(pack), "--draft-fallback", "none",
                  "--draft-cap", "8", "--mtp-draft-vocab", str(vocab)])
     cfg["env"].update(info["env"])
+    if projected:
+        cfg["env"]["GOLDCREST_Q4_PROJECTION"] = str(projection)
 
 
 def check_qwen4_binary(exe, env):
     """The version and geometry alone cannot identify a compatible local rebuild."""
     checks = [
+        ("GOLDCREST_Q4_SUSTAIN", b"GOLDCREST_Q4_PROJECTION", "Goldcrest 2027.1.1 draft projection", "omit --dflash2"),
         ("GOLDCREST_Q4_DFLASH2", b"GOLDCREST_Q4_DFLASH2", "Goldcrest DFlash2 decode", "omit --dflash2"),
         ("STRATA_HALO_Q4_EXPERT_WMMA", b"STRATA_HALO_Q4_EXPERT_WMMA", "Q8 expert tiles", "--prefill-mode reference"),
         ("STRATA_HALO_Q4_GATES", b"STRATA_HALO_Q4_GATES", "BF16 projections", "--prefill-mode reference"),
@@ -334,7 +343,7 @@ def main():
                log=str(state / "strata.log"))
     # Keep one build's fast-kernel and packing switches out of the other build.
     for name in list(os.environ):
-        if name.startswith(("STRATA_", "GOLDCREST_")):
+        if name.startswith(("STRATA_", "GOLDCREST_")) or name == "DEBUG_HIP_GRAPH_SEGMENT_SCHEDULING":
             del os.environ[name]
     os.environ.update(cfg["env"])
     os.environ.update(STRATA_INSTALL_DIR=str(state), STRATA_NO_HANDOVER="1",

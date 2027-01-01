@@ -2,11 +2,11 @@
 
 **Local inference for AMD Strix Halo** · Linux x86-64 · ROCm / HIP · Radeon 8060S (`gfx1151`)
 
-**[Goldcrest 2026.12.6 for Qwen4](https://github.com/LeoStehlik/goldcrest/releases/tag/v2026.12.6) · 90.17 tok/s decode**
+**[Goldcrest 2027.1.1 for Qwen4](https://github.com/LeoStehlik/goldcrest/releases/tag/v2027.1.1) · 101 tok/s decode on Strix Halo**
 
-On one Ryzen AI Max+ 395 with 128 GB, Qwen4-35B-A3B Q8_0 generated 512 tokens for each of six prose and code prompts. We timed all 3,066 gaps between tokens. The two shortest prompts alone reached 95.78 tok/s. All 3,072 generated token IDs matched ordinary decoding with 2026.12.5.
+Qwen4-35B-A3B Q8_0 averaged **101 generated tokens/s** on one Ryzen AI Max+ 395 with 128 GB of unified memory. Across four runs of six prose and code prompts, all 12,288 generated token IDs matched ordinary decoding with 2026.12.5. We included every pause between output tokens. The full runs ranged from 99 to 105 tok/s.
 
-Use [`--dflash2 PACK`](docs/QWEN4_DECODE.md#choose-the-draft-mode) for the measured setup. You supply the draft weights separately. The default still uses MTP at depth three. [Compare MTP, answer checks and prompt reading times](docs/QWEN4_DECODE.md#what-do-the-numbers-mean).
+Use [`--dflash2 PACK`](docs/QWEN4_SUSTAIN.md#choose-the-draft-mode) for the measured setup. The external draft pack from [v2026.12.6](https://github.com/LeoStehlik/goldcrest/releases/tag/v2026.12.6) still works. The download includes the new draft table. The default stays on MTP at depth three. [See the results and limitations](docs/QWEN4_SUSTAIN.md#what-we-measured) or [read the previous guide](docs/QWEN4_DECODE.md).
 
 I’m Leo Stehlik, the Skeptikal Techie. I work on Goldcrest with Francis Goldfinch, my AI coding agent. [Goldcrest continues Skeptikal Strata](HISTORY.md). Earlier builds remain available under their original names.
 
@@ -14,7 +14,7 @@ I’m Leo Stehlik, the Skeptikal Techie. I work on Goldcrest with Francis Goldfi
 
 | Model | What to use | Linux download | Setup |
 | --- | --- | --- | --- |
-| Qwen4-35B-A3B | Q8_0 backbone, BF16 per-layer embeddings, one pass | [2026.12.6](https://github.com/LeoStehlik/goldcrest/releases/tag/v2026.12.6) | [Install and verify](docs/QWEN4_DECODE.md) |
+| Qwen4-35B-A3B | Q8_0 backbone, BF16 per-layer embeddings, one pass | [2027.1.1](https://github.com/LeoStehlik/goldcrest/releases/tag/v2027.1.1) | [Install and verify](docs/QWEN4_SUSTAIN.md) |
 | Muse Glimmer 1.5 30B | Original Meta INT4 weights, one pass or two with our [loop adapter](https://huggingface.co/skeptikaltechie/Muse-Glimmer-1.5-30B-INT4-Two-Pass-Loop-Adapter) | [2026.12.2](https://github.com/LeoStehlik/skeptikal-strata/releases/tag/v2026.12.2) | [Install and serve](docs/GLIMMER_ORDER.md#install) |
 | Qwen3.8 Flash-Next | UD-Q4_K_XL with Alexey Fateev’s two-pass adapter | [Qwen R2.2](https://github.com/LeoStehlik/skeptikal-strata/releases/tag/skeptikal-techie-v0.2.34-gfx1151-r2.2) | [Flash-Next T2](docs/SKEPTIKAL_TECHIE.md#flash-next-t2) |
 
@@ -22,7 +22,7 @@ Get the model weights separately. Each guide lists its dependencies and checksum
 
 ## What we measured
 
-**[What changes with DFlash2?](docs/QWEN4_DECODE.md#how-it-works)** The draft model proposes several continuations. The Q8_0 target checks a tree of up to eight rows at once and chooses from its full vocabulary. The worker adjusts the tree as it learns which proposals the target accepts. [Check the per-prompt numbers](docs/bench-results/2026-12-31-goldcrest-release/).
+**[What changes with DFlash2?](docs/QWEN4_SUSTAIN.md#how-it-works)** A smaller representation of the output layer helps the drafter search more candidates. The Q8_0 target checks the proposals against its full vocabulary. The worker also reads weights ahead of time and keeps a short history of accepted recurrent updates. [See every prompt and timing](docs/bench-results/2027-01-01-goldcrest-sustain/).
 
 <a href="https://github.com/LeoStehlik/qwen-strix-halo/tree/7434b8f14240a95c4eb4761903b5e0065bd248d3/experiments/goldcrest-qwen4-2026-12-30"><img align="right" width="332" src="docs/goldcrest-strix-halo-2026.12.5.png" alt="Qwen4 Q8_0 on AMD Strix Halo. Goldcrest 3,577 tok/s and Strata 2,135 tok/s. Expert error fell from 1.223% to 0.052% against our previous kernel."></a>
 

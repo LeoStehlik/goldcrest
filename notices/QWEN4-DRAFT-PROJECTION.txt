@@ -1,0 +1,19 @@
+Goldcrest v2027.1.1 • Qwen4 draft projection
+
+data/qwen4-draft-r256.bin is a modified, reduced representation of part of
+the output layer of Qwen4-35B-A3B. The original weights are copyright of
+the Qwen team, Alibaba Cloud. They are distributed under the Apache License,
+Version 2.0. The archive contains the license in data/LICENSE-Apache-2.0.txt.
+
+Original model
+https://huggingface.co/Qwen/Qwen4-35B-A3B
+
+Source of the Q8_0 output rows
+https://huggingface.co/strata-engine/Qwen4-35B-A3B-Strata
+
+On 1 January 2027 the Goldcrest project selected 99,624 rows, applied a
+rank-256 projection calibrated on draft activations and repacked the result
+as Q4 values and scales with a Q8_0 input transform. Goldcrest distributes
+the modified table under the same Apache License, Version 2.0. It is used
+only to shortlist proposals. The full target model and the external
+DFlash2 pack are supplied separately.

@@ -8,6 +8,8 @@ On 30 December 2026 we released [Goldcrest 2026.12.5 for Qwen4](docs/QWEN4_GOLDC
 
 On 31 December 2026 [Goldcrest 2026.12.6](docs/QWEN4_DECODE.md) added an optional DFlash2 pack for Qwen4. The six-prompt decode run reached 90.17 tok/s on one Strix Halo with 128 GB. The launcher still selects MTP by default. The [earlier five-kernel comparison](docs/QWEN4_DECODE_KERNELS.md) used 128 generated tokens per prompt and separate controls.
 
+On 1 January 2027 [Goldcrest 2027.1.1](docs/QWEN4_SUSTAIN.md) reached 101 tok/s on the same mix across four DFlash2 runs. It keeps the Q8_0 target, adds a projected shortlist for proposals and changes the layout of resident expert weights in memory. All 112 quality answers matched ordinary 2026.12.5, including its mistakes.
+
 ## If you already run Skeptikal Strata
 
 Your existing installation can stay where it is. The move changes the project’s home. It leaves the model weights, executable names, service names, environment variables and published checksums alone. Earlier packages and their launchers still use `strata` and `STRATA_*`.

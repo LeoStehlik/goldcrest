@@ -13,8 +13,8 @@ from pathlib import Path
 import sys
 root = Path(sys.argv[1])
 sys.path.insert(0, str(root / "tools/tiercel"))
-from maintenance_check import FLASH_SOURCE, Q_SOURCE, ORDER_SOURCE, FAST_SOURCE, WIDE_SOURCE, DECODE_SOURCE
-print(DECODE_SOURCE if sys.argv[2] == "qwen4-decode" else WIDE_SOURCE if sys.argv[2] == "qwen4-wide" else FAST_SOURCE if sys.argv[2] == "qwen4-prefill" else ORDER_SOURCE if sys.argv[2] == "qwen4-order" else FLASH_SOURCE if sys.argv[2] == "flash-next-t2" else Q_SOURCE)
+from maintenance_check import FLASH_SOURCE, Q_SOURCE, ORDER_SOURCE, FAST_SOURCE, WIDE_SOURCE, SUSTAIN_SOURCE
+print(SUSTAIN_SOURCE if sys.argv[2] == "qwen4-decode" else WIDE_SOURCE if sys.argv[2] == "qwen4-wide" else FAST_SOURCE if sys.argv[2] == "qwen4-prefill" else ORDER_SOURCE if sys.argv[2] == "qwen4-order" else FLASH_SOURCE if sys.argv[2] == "flash-next-t2" else Q_SOURCE)
 PYMETA
 )
 git -C "$root" cat-file -e "$rev^{commit}" || { echo "Fetch the tag with full history first." >&2; exit 1; }

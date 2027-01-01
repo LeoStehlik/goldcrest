@@ -232,6 +232,10 @@ def main():
     if args.package:
         root = args.package.resolve()
         identity = package(root)
+        if identity["revision"] == "2027.1.1":
+            from qwen4_sustain import verify
+            verify(args.package)
+            return
         check(identity["revision"] == "2026.12.6", "wrong packaged revision")
         print("Verified the 2026.12.6 worker and both launch profiles.")
 

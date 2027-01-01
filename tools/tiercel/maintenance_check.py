@@ -23,6 +23,10 @@ GLIMMER = "3f6789f7f641da516bd29ceb923b461996c5282ba0f403aa087c6a30a68d1c01"
 NATIVE = "6bd448028c0390f40f7aa8a0514758ad1d42964c5b5d02669cad0ae947aa3791"
 ORDER_SOURCE = "865b40578e2ef070308b92182b75a6d061690e28"
 ORDER_BINARY = "d5e10b15eff38c6ff08f379e5333a7f301a32d53070c76b5bf9e31b9358d1ac4"
+SUSTAIN_SOURCE = "b5726838c66b1706b148e7fdbe2348ec7f27c0c0"
+SUSTAIN_BINARY = "d2f56a39518d026e82213b270108e2a6c849e5ac2d2c0d43a6fec333dc9764eb"
+SUSTAIN_TABLE = "2671958e5e6c95614bc1e19c9335173bb055f2b1d6d401f41ce06e98a2bc4c3a"
+SUSTAIN_VOCAB = "babbc134538fd9a85f9ee812cdcf51c910ea324d7acf94a94cc1afee981617d9"
 DECODE_SOURCE = "3f242502a4162d3dc62cda2cbab8d51aa55304c3"
 DECODE_BINARY = "9b68898cf6c3944eb6ced518295f5c73f3e4aa09742417012b5b6d32997306ac"
 WIDE_SOURCE = "5e4005bb91e3364f56bad1de4648ff3a251799d9"
@@ -122,6 +126,17 @@ def decode_manifest(root, source):
                 binary_sha256=DECODE_BINARY, dflash2=dflash2_profile())
 
 
+def sustain_manifest(root, source):
+    """The small projection table is used only to propose draft tokens."""
+    profile = dflash2_profile()
+    profile.update(vocab_sha256=SUSTAIN_VOCAB,
+                   projection_sha256=SUSTAIN_TABLE, projection_bytes=14902912,
+                   projection="data/qwen4-draft-r256.bin")
+    profile["env"].update(GOLDCREST_Q4_SUSTAIN="1", DEBUG_HIP_GRAPH_SEGMENT_SCHEDULING="2")
+    return dict(wide_manifest(root, source), revision="2027.1.1", engine_source=SUSTAIN_SOURCE,
+                binary_sha256=SUSTAIN_BINARY, dflash2=profile)
+
+
 def package(root, expected_source=None):
     """Check release identities. Check the external archive checksum before extracting it."""
     b = json.loads((root / "BUILD.json").read_text(encoding="utf-8"))
@@ -129,7 +144,13 @@ def package(root, expected_source=None):
     check(re.fullmatch(r"[a-f0-9]{40}", source), "invalid Control revision")
     if expected_source is not None:
         check(source == expected_source, "unexpected Control revision")
-    if revision == "2026.12.6":
+    if revision == "2027.1.1":
+        check(b == sustain_manifest(root, source), "changed Goldcrest Qwen4 sustained decode profile")
+        data = root / b["dflash2"]["projection"]
+        check(data.is_file() and data.stat().st_size == 14902912 and digest(data) == SUSTAIN_TABLE,
+              "missing or changed draft projection")
+        workers = [("strata", "binary_sha256", SUSTAIN_BINARY)]
+    elif revision == "2026.12.6":
         check(b == decode_manifest(root, source), "changed Goldcrest Qwen4 decode profile")
         workers = [("strata", "binary_sha256", DECODE_BINARY)]
     elif revision == "2026.12.5":
@@ -339,7 +360,7 @@ def main():
         sys.path.insert(0, str(CONTROL))
         if result.get("revision") not in ("r5.1", "r5.2", "r5.3"):
             result["qwen4"] = xml_cases()
-        if result.get("revision") not in ("r2.1", "r2.2", "2026.12.3", "2026.12.4", "2026.12.5", "2026.12.6"):
+        if result.get("revision") not in ("r2.1", "r2.2", "2026.12.3", "2026.12.4", "2026.12.5", "2026.12.6", "2027.1.1"):
             result["glimmer"] = glimmer_cases()
         # Server logs go to the terminal, leaving one JSON document on stdout.
         with contextlib.redirect_stdout(sys.stderr):
