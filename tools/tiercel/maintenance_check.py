@@ -18,6 +18,12 @@ ROOT = Path(__file__).resolve().parents[2]
 CONTROL = ROOT / "terminal"
 QWEN = "d71f9a5952a5189046d24ea5f4d9a9212bd3afaa38c2c4d2a670e1020f18702d"
 FLASH = "6f0a25857de7fddeff3e8acf1cb9e3cc46305cdb96b4396fd3da04c110dd4c54"
+FLASH_DECODE_REVISION = "2027.1.2"
+FLASH_DECODE_MODEL = "qwen3.8-flash-next-t2"
+FLASH_DECODE_SOURCE = "0e4e172a721a56ac6cf45c551e401d8014355257"
+FLASH_DECODE_BINARY = "ba757b2ea0bf0e76ffc042cccc8878ce2a73b8d69dad0e0adc9d3f2776372670"
+FLASH_DECODE_TABLE = "6b56fc591a7db057c54e8c3d7c1a8d49e39ba8fd4891b71273c54912081d2c22"
+FLASH_DECODE_LICENSE = "a0dc422560841fd68e06d974907f8b4c709bca44a67daad2b528437bdf676c08"
 FLASH_SOURCE = "d643f3e485723edc14c16d8d53af200aedc077af"
 GLIMMER = "3f6789f7f641da516bd29ceb923b461996c5282ba0f403aa087c6a30a68d1c01"
 NATIVE = "6bd448028c0390f40f7aa8a0514758ad1d42964c5b5d02669cad0ae947aa3791"
@@ -137,6 +143,19 @@ def sustain_manifest(root, source):
                 binary_sha256=SUSTAIN_BINARY, dflash2=profile)
 
 
+def flash_decode_manifest(root, source):
+    """Keep the original launch as the default. The projection is an opt-in."""
+    base = qwen_manifest(root, "flash-next-t2", source)
+    table = dict(projection="data/flash-next-draft-r256.bin", projection_bytes=36454400,
+                 projection_sha256=FLASH_DECODE_TABLE, license_sha256=FLASH_DECODE_LICENSE,
+                 pack_sha256="4df2e5ab2b47c064afbe662e16e4f06569877125c2d0e2123a4ac755266c664c")
+    tag = "v" + FLASH_DECODE_REVISION
+    return dict(base, revision=FLASH_DECODE_REVISION, build=FLASH_DECODE_MODEL,
+                release_name=f"Goldcrest {tag} · Qwen3.8 Flash-Next",
+                archive=f"goldcrest-{tag}-gfx1151-{FLASH_DECODE_MODEL}",
+                engine_source=FLASH_DECODE_SOURCE, binary_sha256=FLASH_DECODE_BINARY, flash_decode=table)
+
+
 def package(root, expected_source=None):
     """Check release identities. Check the external archive checksum before extracting it."""
     b = json.loads((root / "BUILD.json").read_text(encoding="utf-8"))
@@ -144,7 +163,15 @@ def package(root, expected_source=None):
     check(re.fullmatch(r"[a-f0-9]{40}", source), "invalid Control revision")
     if expected_source is not None:
         check(source == expected_source, "unexpected Control revision")
-    if revision == "2027.1.1":
+    if revision == FLASH_DECODE_REVISION:
+        check(b == flash_decode_manifest(root, source), "changed Goldcrest Flash-Next profile")
+        data = root / b["flash_decode"]["projection"]
+        check(data.is_file() and data.stat().st_size == 36454400 and digest(data) == FLASH_DECODE_TABLE,
+              "missing or changed Flash-Next projection")
+        check(digest(root / "data/LICENSE-Qwen.txt") == FLASH_DECODE_LICENSE and
+              (root / "data/NOTICE.txt").is_file(), "missing or changed Flash-Next notices")
+        workers = [("strata", "binary_sha256", FLASH_DECODE_BINARY)]
+    elif revision == "2027.1.1":
         check(b == sustain_manifest(root, source), "changed Goldcrest Qwen4 sustained decode profile")
         data = root / b["dflash2"]["projection"]
         check(data.is_file() and data.stat().st_size == 14902912 and digest(data) == SUSTAIN_TABLE,
@@ -360,7 +387,8 @@ def main():
         sys.path.insert(0, str(CONTROL))
         if result.get("revision") not in ("r5.1", "r5.2", "r5.3"):
             result["qwen4"] = xml_cases()
-        if result.get("revision") not in ("r2.1", "r2.2", "2026.12.3", "2026.12.4", "2026.12.5", "2026.12.6", "2027.1.1"):
+        if result.get("revision") not in ("r2.1", "r2.2", "2026.12.3", "2026.12.4", "2026.12.5", "2026.12.6", "2027.1.1",
+                                           FLASH_DECODE_REVISION):
             result["glimmer"] = glimmer_cases()
         # Server logs go to the terminal, leaving one JSON document on stdout.
         with contextlib.redirect_stdout(sys.stderr):

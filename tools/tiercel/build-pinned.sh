@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Build the engine pinned in the selected Goldcrest or Skeptikal Techie package.
 set -euo pipefail
-if [[ $# -lt 2 || ( $1 != qwen4-q8-bf16 && $1 != qwen4-order && $1 != qwen4-prefill && $1 != qwen4-decode && $1 != qwen4-wide && $1 != flash-next-t2 ) ]]; then
-    echo "Usage: $0 qwen4-q8-bf16|qwen4-order|qwen4-prefill|qwen4-wide|qwen4-decode|flash-next-t2 NEW_BUILD_DIR [additional CMake options ...]" >&2
+if [[ $# -lt 2 || ( $1 != qwen4-q8-bf16 && $1 != qwen4-order && $1 != qwen4-prefill && $1 != qwen4-decode && $1 != qwen4-wide && $1 != flash-next-t2 && $1 != flash-next-decode ) ]]; then
+    echo "Usage: $0 qwen4-q8-bf16|qwen4-order|qwen4-prefill|qwen4-wide|qwen4-decode|flash-next-t2|flash-next-decode NEW_BUILD_DIR [additional CMake options ...]" >&2
     exit 2
 fi
 : "${ROCM_PATH:?set ROCM_PATH to the ROCm SDK root}"
@@ -13,8 +13,16 @@ from pathlib import Path
 import sys
 root = Path(sys.argv[1])
 sys.path.insert(0, str(root / "tools/tiercel"))
-from maintenance_check import FLASH_SOURCE, Q_SOURCE, ORDER_SOURCE, FAST_SOURCE, WIDE_SOURCE, SUSTAIN_SOURCE
-print(SUSTAIN_SOURCE if sys.argv[2] == "qwen4-decode" else WIDE_SOURCE if sys.argv[2] == "qwen4-wide" else FAST_SOURCE if sys.argv[2] == "qwen4-prefill" else ORDER_SOURCE if sys.argv[2] == "qwen4-order" else FLASH_SOURCE if sys.argv[2] == "flash-next-t2" else Q_SOURCE)
+import maintenance_check as pins
+print({
+    "flash-next-t2": pins.FLASH_SOURCE,
+    "flash-next-decode": pins.FLASH_DECODE_SOURCE,
+    "qwen4-q8-bf16": pins.Q_SOURCE,
+    "qwen4-order": pins.ORDER_SOURCE,
+    "qwen4-prefill": pins.FAST_SOURCE,
+    "qwen4-wide": pins.WIDE_SOURCE,
+    "qwen4-decode": pins.SUSTAIN_SOURCE,
+}[sys.argv[2]])
 PYMETA
 )
 git -C "$root" cat-file -e "$rev^{commit}" || { echo "Fetch the tag with full history first." >&2; exit 1; }
@@ -27,6 +35,8 @@ tree="$build/src"
 # Match the measured Qwen4 build layout while keeping absolute roots portable.
 if [[ $name == qwen4-prefill || $name == qwen4-wide || $name == qwen4-decode ]]; then
     tree="$build/strata"
+elif [[ $name == flash-next-decode ]]; then
+    tree="$build/tree"
 fi
 mkdir "$tree"
 git -C "$root" archive "$rev" | tar -xf - -C "$tree"
@@ -38,8 +48,13 @@ if [[ $name == qwen4-prefill || $name == qwen4-wide || $name == qwen4-decode ]];
     hip_flags+=" -ffile-prefix-map=$build/build/src/=./"
 fi
 launcher="python3;-ISB;$root/tools/tiercel/hip_cuid.py;$build"
-if [[ $name == flash-next-t2 ]]; then
-    exec bash "$build/src/tools/tiercel/build-hip.sh" loop "$build/out" -DCMAKE_HIP_FLAGS="$hip_flags" -DCMAKE_HIP_COMPILER_LAUNCHER="$launcher" "$@"
+if [[ $name == flash-next-t2 || $name == flash-next-decode ]]; then
+    extra=()
+    if [[ $name == flash-next-decode ]]; then
+        extra+=(-DGOLDCREST_FLASH_T2=ON)
+    fi
+    exec bash "$tree/tools/tiercel/build-hip.sh" loop "$build/out" -DCMAKE_HIP_FLAGS="$hip_flags" \
+        -DCMAKE_HIP_COMPILER_LAUNCHER="$launcher" "$@" "${extra[@]}"
 fi
 out="$build/out"
 if [[ $name == qwen4-prefill || $name == qwen4-wide || $name == qwen4-decode ]]; then

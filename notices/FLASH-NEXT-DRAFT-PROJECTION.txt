@@ -1,0 +1,21 @@
+Goldcrest v2027.1.2 · Qwen3.8 Flash-Next
+
+The file data/flash-next-draft-r256.bin contains a modified representation
+of the Qwen3.8 Flash-Next output layer. The Qwen Community License 1.0 is
+included in data/LICENSE-Qwen.txt. Review the original terms before use.
+
+Original model and license
+https://huggingface.co/Qwen/Qwen3.8-Flash-Next
+https://huggingface.co/Qwen/Qwen3.8-Flash-Next/blob/812d96e10a0dd82b69d749e68693698cf6c36daa/LICENSE
+
+Source of the Q8_0 output rows
+https://huggingface.co/unsloth/Qwen3.8-Flash-Next-GGUF/tree/38bb39ee97821de2c9009abb7e93950eec396e66/UD-Q4_K_XL
+
+On 2 January 2027 the Goldcrest project used draft inputs from 36 prompts
+to fit a rank-256 projection. Goldcrest quantised the input transform as
+Q8_0 and the projected weights for all 248,320 vocabulary entries as Q4.
+The resulting table selects candidate rows for a full-width evaluation
+by the drafter. The target model, adapter and DFlash2 pack are separate.
+
+Calibration, verification and source
+https://github.com/LeoStehlik/qwen-strix-halo/tree/main/experiments/goldcrest-flash-next-2027-01-02/projection
