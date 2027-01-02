@@ -94,6 +94,10 @@ draft=(--dflash2 "$PACK")
 python start.py --check "${args[@]}" "${draft[@]}"
 ```
 
+### Add image input
+
+For still images, follow the [Qwen4 vision guide](https://github.com/LeoStehlik/goldcrest/blob/main/docs/QWEN4_VISION.md). Install the optional readers in the extracted folder and download the BF16 image projector. Use `python vision/start.py --mmproj "$D/mmproj-BF16.gguf" "${args[@]}" "${draft[@]}"` in place of the text launch below. The guide includes an API check with two pictures.
+
 ### Start the server
 
 Stop an existing worker before loading a new one. The local API listens on `127.0.0.1:8083` and uses the model name `qwen4-35b-a3b-q8_0`. Keep the generated API key private. The server defaults to high reasoning effort and one active request. The RAM conversation cache has an 8 GiB ceiling and four slots. The public speed test uses a different workload with thinking closed and conversation caching disabled.

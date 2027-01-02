@@ -14,7 +14,7 @@ I’m Leo Stehlik, the Skeptikal Techie. I work on Goldcrest with Francis Goldfi
 
 | Model | What to use | Linux download | Setup |
 | --- | --- | --- | --- |
-| Qwen4-35B-A3B | Q8_0 backbone, BF16 per-layer embeddings, one pass | [2027.1.1](https://github.com/LeoStehlik/goldcrest/releases/tag/v2027.1.1) | [Install and verify](docs/QWEN4_SUSTAIN.md) |
+| Qwen4-35B-A3B | Q8_0 backbone, BF16 per-layer embeddings, one pass | [2027.1.1](https://github.com/LeoStehlik/goldcrest/releases/tag/v2027.1.1) | [Install and verify](docs/QWEN4_SUSTAIN.md) · [Enable vision](docs/QWEN4_VISION.md) |
 | Muse Glimmer 1.5 30B | Original Meta INT4 weights, one pass or two with our [loop adapter](https://huggingface.co/skeptikaltechie/Muse-Glimmer-1.5-30B-INT4-Two-Pass-Loop-Adapter) | [2026.12.2](https://github.com/LeoStehlik/skeptikal-strata/releases/tag/v2026.12.2) | [Install and serve](docs/GLIMMER_ORDER.md#install) |
 | Qwen3.8 Flash-Next | UD-Q4_K_XL with Alexey Fateev’s two-pass adapter | [Qwen R2.2](https://github.com/LeoStehlik/skeptikal-strata/releases/tag/skeptikal-techie-v0.2.34-gfx1151-r2.2) | [Flash-Next T2](docs/SKEPTIKAL_TECHIE.md#flash-next-t2) |
 
