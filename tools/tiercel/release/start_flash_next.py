@@ -28,10 +28,11 @@ require, flag = base.require, base.flag
 def cli(meta):
     if meta.get("geometry") != "flash_next" or not meta.get("flash_decode"):
         raise SystemExit("Use the matching Goldcrest Flash-Next T2 archive.")
-    p = argparse.ArgumentParser(allow_abbrev=False, description=meta["release_name"] + " • one slot, text, 127.0.0.1")
+    p = argparse.ArgumentParser(allow_abbrev=False, description=meta["release_name"] + " • one slot, optional images, 127.0.0.1")
     p.add_argument("--version", action="version", version=meta["release_name"])
     p.add_argument("--runtime", type=Path, required=True, help="directory with the Halo ROCm libraries")
     p.add_argument("--pack", type=Path, required=True, help="iq_pack output directory")
+    p.add_argument("--mmproj", type=Path, help="enable still images with the Flash-Next BF16 projector and Halo readers")
     p.add_argument("--native", type=Path, required=True, help="Flash-Next shard 1")
     p.add_argument("--select-long", action=argparse.BooleanOptionalAction, default=None,
                    help="use multi-block QSA selection at the profile's long-context threshold")
@@ -61,6 +62,8 @@ def cli(meta):
     mode.add_argument("--check", action="store_true", help="resolve and verify the command without loading weights or serving")
     mode.add_argument("--stdio", action="store_true", help="use engine protocol for local benchmarks, no HTTP")
     a = p.parse_args()
+    if a.mmproj and (a.stdio or a.exe):
+        p.error("--mmproj requires the packaged HTTP worker. Omit --stdio and --exe.")
     if a.fast_decode and (a.loop_vhead_order == "asis" or a.hybridspec):
         p.error("--fast-decode requires tiled heads and its own width policy. Omit --loop-vhead-order asis and --hybridspec.")
     if not 1 <= a.port <= 65535:
@@ -96,6 +99,25 @@ def flash_decode_settings(cfg, info, draft):
     args.extend(["--draft", "dflash2", "--draft-model", str(draft), "--draft-fallback", "none", "--ssd-experts", "--vision"])
     cfg["env"].update(GOLDCREST_FLASH_T2="1", STRATA_DF2_HEAD="native", GOLDCREST_FLASH_PROJECTION=str(table))
     cfg["drafting"] = "manual"
+
+
+# Readers in the Halo 0.1.73 runtime listed in the install guide.
+CPU_READER = "60bd97f6f9dec0dbc5d08839ba8aaa207565a16c909e89a69cb24d1e370cfbb0"
+GPU_READER = "57d508f4653ed2d93d1268d56702171620d636123e2c3307d1e94866f48c376e"
+
+
+def enable_vision(cfg, runtime, native, projector, pin):
+    """Use the verified Flash-Next reader and projector for this HTTP profile only."""
+    require(projector, pin.sha256, pin.size)
+    cpu = require(runtime / "strata-vision", CPU_READER)
+    gpu = require(runtime / "strata-vision-hip", GPU_READER)
+    for path in (cpu, gpu):
+        if not os.access(path, os.X_OK):
+            raise SystemExit(f"Image reader is not executable. Check permissions on {path}")
+    if "--vision" not in cfg["args"]:
+        cfg["args"].append("--vision")
+    cfg["vision"] = dict(exe=str(gpu), cpu_exe=str(cpu), model=str(native), mmproj=str(projector),
+                         gpu=True, max_tokens=1024)
 
 
 def main():
@@ -142,6 +164,12 @@ def main():
     base.policy_settings(cfg, a)
     if fast_flash:
         flash_decode_settings(cfg, meta["flash_decode"], paths["draft"])
+    sys.path.insert(0, str(control))
+    if a.mmproj:
+        from strata_control.pictures import QWEN
+
+        enable_vision(cfg, runtime, paths["native"], paths["mmproj"], QWEN)
+        print(f"Flash-Next vision enabled with {paths['mmproj']}", file=sys.stderr)
     cfg.update(exe=str(exe), args_written=cfg["args"].copy(), host="127.0.0.1", port=a.port,
                cwd=str(control), lib_dirs=[str(runtime)], tokenizer=str(paths["pack"] / "tokenizer"),
                log=str(state / "strata.log"))
@@ -160,7 +188,6 @@ def main():
         base.check_policy_binary(exe, cfg["env"])
     if fast_flash and a.exe and b"Flash-Next T2 opt-in on gfx1151" not in exe.read_bytes():
         raise SystemExit("Use the flash-next-decode build with --fast-decode.")
-    sys.path.insert(0, str(control))
     from serve import server
     args = server.engine_args(cfg, str(exe), announce=False)
     pins = {"--kv": "int8", "--spec": "8", "--prefill": "16384"}
@@ -176,6 +203,8 @@ def main():
     for name, value in pins.items():
         if args.count(name) != int(value is not None) or flag(args, name) != value:
             raise SystemExit(f"Control resolved {name} to {flag(args, name)}, expected {value}. Check model files and hardware.")
+    if a.mmproj and (args.count("--vision") != 1 or flag(args, "--vram-reserve-mib") != "700"):
+        raise SystemExit("Control changed the Flash-Next image settings.")
     if a.check:
         print("Checked", meta["release_name"], meta["engine_source"], file=sys.stderr)
         print("HTTP settings", json.dumps({k: cfg[k] for k in ("think_eos_ban", "reasoning_close_retry")}),

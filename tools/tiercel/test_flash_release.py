@@ -34,6 +34,83 @@ class Release(unittest.TestCase):
         self.args = ["start.py", "--runtime", "lib", "--pack", "pack", "--native", "model",
                      "--adapter", "adapter", "--draft", "draft"]
 
+    def test_opt_in_image_reader(self):
+        for extra in ([], ["--fast-decode"]):
+            with mock.patch.object(sys, "argv", self.args + extra):
+                self.assertIsNone(START.cli(self.info).mmproj)
+            with mock.patch.object(sys, "argv", self.args + extra + ["--mmproj", "image file", "--check"]):
+                self.assertEqual(START.cli(self.info).mmproj, Path("image file"))
+        for extra in (["--stdio"], ["--exe", "other"]):
+            with mock.patch.object(sys, "argv", self.args + extra + ["--mmproj", "file"]):
+                with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
+                    START.cli(self.info)
+
+    def test_vision_files_and_flags(self):
+        with tempfile.TemporaryDirectory() as work:
+            folder = Path(work) / "{runtime files}"
+            folder.mkdir()
+            gpu, cpu, mm = (folder / f for f in ("strata-vision-hip", "strata-vision", "mmproj"))
+            for k, path in enumerate((gpu, cpu, mm)):
+                path.write_bytes(bytes([k]))
+                path.chmod(0o700)
+
+            def digest(path):
+                return hashlib.sha256(path.read_bytes()).hexdigest()
+
+            def enable(cfg):
+                START.enable_vision(cfg, folder, Path("first"), mm, pin)
+
+            pin = mock.Mock(sha256=digest(mm), size=1)
+            with mock.patch.object(START, "GPU_READER", digest(gpu)), mock.patch.object(START, "CPU_READER", digest(cpu)):
+                for args in ([], ["--vision"]):
+                    cfg = {"args": args}
+                    enable(cfg)
+                    self.assertEqual(cfg["args"], ["--vision"])
+                    self.assertEqual(cfg["vision"], dict(exe=str(gpu), cpu_exe=str(cpu), mmproj=str(mm),
+                                                         model="first", gpu=True, max_tokens=1024))
+                gpu.chmod(0o600)
+                with self.assertRaisesRegex(SystemExit, "executable"):
+                    enable({"args": []})
+                gpu.chmod(0o700)
+                for path in (gpu, cpu, mm):
+                    data = path.read_bytes()
+                    path.write_bytes(b"x")
+                    with self.assertRaisesRegex(SystemExit, "SHA-256"):
+                        enable({"args": []})
+                    path.write_bytes(data)
+
+    def test_images_change_with_a_fixed_prompt(self):
+        images = module(HERE / "flash_next_images.py")
+        calls = []
+
+        def request(path, data=None):
+            if path == "/v1/models":
+                return {"data": [{"id": images.MODEL, "architecture": {"input_modalities": ["text", "image"]}}]}
+            self.assertEqual(path, "/v1/chat/completions")
+            self.assertEqual(data["model"], self.info["launch"]["model_name"])
+            calls.append(data["messages"])
+            answer = "Red." if len(calls) % 2 else "blue"
+            return {"choices": [{"message": {"content": answer}}]}
+
+        with contextlib.redirect_stdout(io.StringIO()):
+            images.check(request)
+        self.assertEqual(calls[:2], calls[2:])
+        self.assertNotEqual(calls[0], calls[1])
+        self.assertEqual(calls[0][0]["content"][1], calls[1][0]["content"][1])
+
+    def test_reject_text_only_and_stale_answers(self):
+        images = module(HERE / "flash_next_images.py")
+        for model in (images.MODEL, "qwen4-35b-a3b-q8_0"):
+            with self.assertRaisesRegex(SystemExit, "mmproj"):
+                images.check(lambda path: {"data": [{"id": model}]})
+        fixed = mock.Mock(side_effect=[
+            {"data": [{"id": images.MODEL, "architecture": {"input_modalities": ["image"]}}]},
+            {"choices": [{"message": {"content": "red"}}]},
+            {"choices": [{"message": {"content": "red"}}]},
+        ])
+        with self.assertRaisesRegex(SystemExit, "blue"), contextlib.redirect_stdout(io.StringIO()):
+            images.check(fixed)
+
     def test_names_and_pins(self):
         m = self.info
         self.assertEqual(m["release_name"], "Goldcrest v2027.1.2 · Qwen3.8 Flash-Next")
