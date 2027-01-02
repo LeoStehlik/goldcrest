@@ -36,6 +36,15 @@ endif()
 # Qwen4 Lite uses the upstream dual-coda adapter. Tiercel also supports the gated-workspace
 # adapter on Flash-Next HIP; the switch permits a baseline build from the same source.
 option(STRATA_FLASH_NEXT_HIP_LOOP "Compile the Flash-Next recurrent adapter on HIP" ON)
+option(GOLDCREST_FLASH_T2 "Build the optional gfx1151 Flash-Next T2 decoder" OFF)
+if(GOLDCREST_FLASH_T2)
+  if(NOT STRATA_ENABLE_HIP OR NOT STRATA_FLASH_NEXT_HIP_LOOP OR STRATA_GEOMETRY_FILE OR
+     NOT STRATA_GEOMETRY STREQUAL "flash_next" OR NOT CMAKE_HIP_ARCHITECTURES STREQUAL "gfx1151")
+    message(FATAL_ERROR "GOLDCREST_FLASH_T2 needs flash_next, the HIP loop adapter and gfx1151")
+  endif()
+  add_compile_definitions(GOLDCREST_FLASH_T2_BUILD=1)
+endif()
+
 set(STRATA_WITH_LOOP_BUILD OFF)
 if(NOT STRATA_GEOMETRY_FILE AND (STRATA_GEOMETRY STREQUAL "q4_lite" OR
    (STRATA_GEOMETRY STREQUAL "flash_next" AND STRATA_ENABLE_HIP AND STRATA_FLASH_NEXT_HIP_LOOP)))

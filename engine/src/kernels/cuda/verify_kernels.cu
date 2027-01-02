@@ -1,9 +1,13 @@
 #include "strata/core/halo_q4.hpp"
+#include "strata/core/flash_t2.hpp"
 // src/kernels/cuda/verify_kernels.cu - see include/strata/kernels/verify_kernels.hpp.
 //
 // The per-token arithmetic of every kernel here is transcribed from its single-token original (fused_gdn.cu,
 // elementwise.cu) with the same operation order, so a verify window reproduces plain decode bit for bit.
 #include "strata/kernels/verify_kernels.hpp"
+#if defined(GOLDCREST_FLASH_T2_BUILD)
+#include "strata/kernels/halo_history.hpp"
+#endif
 #if defined(STRATA_HALO_Q4_BUILD) && defined(__HIPCC__)
 #include "strata/kernels/tree_verify_kernels.hpp"
 #endif
@@ -2373,6 +2377,16 @@ void halo_gdn_apply(float* state, int64_t state_stride, const float* qkv, const 
 }
 #endif
 
+#if defined(GOLDCREST_FLASH_T2_BUILD)
+void flash_history_conv(float* bank, int64_t stride, const float* qkv, int max_t,
+                        const int32_t* keep, void* stream) {
+    constexpr int channels = 128 * (kHistoryHeads + 2 * 16);
+    gdn_conv_commit_layers_kernel<<<dim3(channels / 256, kHistoryLayers), 256, 0, static_cast<cudaStream_t>(stream)>>>(
+        bank + 128 * kHistoryHeads * 128, stride, qkv, max_t * channels, channels, keep);
+    check("flash_history_conv");
+}
+#endif
+
 bool gdn_commit_layers(float* state, int64_t state_stride, int64_t conv_off, const float* qkv, int64_t qkv_stride,
                        const float* h, int64_t h_stride, const float* gate, const float* beta, int64_t gb_stride,
                        int conv_channels, int h_k, int h_v, int n_max, int n_layers, const int32_t* n_keep, void* stream) {
@@ -2419,21 +2433,22 @@ static int gdn_ab_fast() {
     return per_dev[dev] - 1;
 #endif
 }
-#if defined(STRATA_HALO_Q4_BUILD) && defined(__HIPCC__)
+#if (defined(STRATA_HALO_Q4_BUILD) || defined(GOLDCREST_FLASH_T2_BUILD)) && defined(__HIPCC__)
 // Launch one wave per head and per small contiguous group of tokens.
-// Each lane retains the order of the eight 8-wide FMA chains.
-template<int W, int T, int TM, bool INTERLEAVE>
+// Each lane retains the order of the N / 256 groups of eight FMAs.
+template<int W, int T, int TM, bool INTERLEAVE, int N = 2048, int H = 32>
 __global__ void __launch_bounds__(32*W) halo_ab_narrow(const float* __restrict__ x, const uint16_t* __restrict__ wa,
         const uint16_t* __restrict__ wb, const float* __restrict__ dt, const float* __restrict__ ssm_a,
         float* __restrict__ gate, float* __restrict__ beta) {
+    static_assert(N % 256 == 0 && (2 * H) % W == 0);
     constexpr int Tiles=(T+TM-1)/TM;
     const int idx=blockIdx.x*W+threadIdx.x/32,lane=threadIdx.x&31;
-    const int i=INTERLEAVE?idx/Tiles:idx%64;
-    const int r=i%32,t0=(INTERLEAVE?idx%Tiles:idx/64)*TM;
-    const auto* w=reinterpret_cast<const uint4*>((i>=32?wb:wa)+r*2048);
+    const int i=INTERLEAVE?idx/Tiles:idx%(2*H);
+    const int r=i%H,t0=(INTERLEAVE?idx%Tiles:idx/(2*H))*TM;
+    const auto* w=reinterpret_cast<const uint4*>((i>=H?wb:wa)+r*N);
     float acc[TM]={};
 #pragma unroll
-    for(int j=0;j<8;++j){
+    for(int j=0;j<N/256;++j){
         const int col=lane+j*32;
         const uint4 v=w[col];
         const float wt[8]={__uint_as_float(v.x<<16),__uint_as_float(v.x&0xffff0000u),
@@ -2443,7 +2458,7 @@ __global__ void __launch_bounds__(32*W) halo_ab_narrow(const float* __restrict__
 #pragma unroll
         for(int p=0;p<TM;++p) {
             const int tok=min(t0+p,T-1);
-            const auto* xs=reinterpret_cast<const float4*>(x+tok*2048+col*8);
+            const auto* xs=reinterpret_cast<const float4*>(x+tok*N+col*8);
             const float4 a=xs[0],b=xs[1];
             float y=acc[p];
             y=fmaf(wt[0],a.x,y);y=fmaf(wt[1],a.y,y);
@@ -2459,19 +2474,19 @@ __global__ void __launch_bounds__(32*W) halo_ab_narrow(const float* __restrict__
 #pragma unroll
         for(int k=16;k;k>>=1)a+=__shfl_xor(a,k);
         if(!lane&&t0+p<T){
-            if(i>=32)beta[(t0+p)*32+r]=1.0f/(1.0f+__expf(-a));
+            if(i>=H)beta[(t0+p)*H+r]=1.0f/(1.0f+__expf(-a));
             else{
                 const float v=a+dt[r];
                 const float sp=v>20.0f?v:log1pf(__expf(v));
-                gate[(t0+p)*32+r]=sp*ssm_a[r];
+                gate[(t0+p)*H+r]=sp*ssm_a[r];
             }
         }
     }
 }
-template<int W,int TM,bool Interleaved>
+template<int W,int TM,bool Interleaved, int N = 2048, int H = 32>
 static inline void halo_ab_narrow_launch(const float* x,const uint16_t* wa,const uint16_t* wb,const float* dt,const float* ssm_a,
                                          float* gate,float* beta,int t,hipStream_t st) {
-#define GC_AB_CASE(T) case T: halo_ab_narrow<W,T,TM,Interleaved><<<64*((T+TM-1)/TM)/W,W*32,0,st>>>(x,wa,wb,dt,ssm_a,gate,beta);break;
+#define GC_AB_CASE(T) case T: halo_ab_narrow<W,T,TM,Interleaved,N,H><<<2*H*((T+TM-1)/TM)/W,W*32,0,st>>>(x,wa,wb,dt,ssm_a,gate,beta);break;
     switch(t) {
         GC_AB_CASE(1) GC_AB_CASE(2) GC_AB_CASE(3) GC_AB_CASE(4)
         GC_AB_CASE(5) GC_AB_CASE(6) GC_AB_CASE(7) GC_AB_CASE(8)
@@ -2535,6 +2550,15 @@ void gdn_ab_multi(const float* x, const uint16_t* w_alpha, const uint16_t* w_bet
             case 8: run.template operator()<8,1,1>(); break;
             default: std::abort();
         }
+        check("halo_ab_narrow");
+        return;
+    }
+#endif
+#if defined(__HIPCC__) && !defined(STRATA_HIP_GFX906) && defined(GOLDCREST_FLASH_T2_BUILD)
+    if (strata::core::flash::enabled && n_embd == 2560 && h_v == 48 && n_tok >= 1 && n_tok <= 8 &&
+        !((uintptr_t(x) | uintptr_t(w_alpha) | uintptr_t(w_beta)) & 15)) {
+        halo_ab_narrow_launch<8, 1, true, 2560, 48>(
+            x, w_alpha, w_beta, dt, ssm_a, gate, beta, n_tok, (hipStream_t) stream);
         check("halo_ab_narrow");
         return;
     }

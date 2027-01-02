@@ -1,5 +1,8 @@
+#if defined(GOLDCREST_FLASH_T2_BUILD)
+#include "strata/core/flash_t2.hpp"
+#endif
 #include "strata/core/halo_wide.hpp"
-#if defined(STRATA_HALO_Q4_BUILD) && defined(__HIPCC__) && !defined(STRATA_HIP_GFX906)
+#if (defined(STRATA_HALO_Q4_BUILD) || defined(GOLDCREST_FLASH_T2_BUILD)) && defined(__HIPCC__) && !defined(STRATA_HIP_GFX906)
 #include "strata/core/halo_q4.hpp"
 #include "s26_tsum.cuh"
 #endif
@@ -1652,7 +1655,7 @@ __device__ __forceinline__ int block_excl_scan(int v, int* s_warp, int& total) {
     return r;
 }
 
-#if defined(STRATA_HALO_Q4_BUILD) && defined(__HIPCC__)
+#if (defined(STRATA_HALO_Q4_BUILD) || defined(GOLDCREST_FLASH_T2_BUILD)) && defined(__HIPCC__)
 // Decode only. Each wave owns adjacent rows in the score table. Resolve a weighted
 // threshold using the same ordered FP32 keys, then emit the cells in ascending order.
 template<int NT, int RAD, int BANKS, int KEYMODE>
@@ -2693,7 +2696,7 @@ __global__ void __launch_bounds__(TK_T) block_topk_wide_kernel(const float* __re
 }
 
 
-#if defined(STRATA_HALO_Q4_BUILD) && defined(__HIPCC__) && !defined(STRATA_HIP_GFX906)
+#if (defined(STRATA_HALO_Q4_BUILD) || defined(GOLDCREST_FLASH_T2_BUILD)) && defined(__HIPCC__) && !defined(STRATA_HIP_GFX906)
 // Indexer scores from FP32 pooled keys. Four neighboring values per lane,
 // the original high-bit-first reduction and the original head order.
 template <int T, int B>
@@ -2822,11 +2825,20 @@ __global__ void __launch_bounds__(128) halo_index_joint(const float4* __restrict
     }
 }
 
+// Both models select 4-token cells. Decode uses the same pooled keys and
+// row ordering. The Flash-Next switch is set once, after model validation.
+static bool halo_joint_decode() {
+#if defined(GOLDCREST_FLASH_T2_BUILD)
+    return ::strata::core::flash::enabled;
+#else
+    return ::strata::core::halo_q4_sustained();
+#endif
+}
+
 template <int T>
 static void halo_index_launch(const float* pooled, const float* dead, const float* q_idx, const int32_t* steps,
                               int max_blocks, float* scores, cudaStream_t stream) {
-    static const bool joint = ::strata::core::halo_q4_sustained();
-    if (joint) {
+    if (halo_joint_decode()) {
         halo_index_joint<T><<<2048, 128, 0, stream>>>(
             reinterpret_cast<const float4*>(pooled), reinterpret_cast<const float4*>(dead),
             reinterpret_cast<const float4*>(q_idx), steps, max_blocks, scores);
@@ -3444,6 +3456,16 @@ int qsa_halo_mode() {
     }
     return ok[dev] == 1 ? env : 0;
 }
+#if (defined(STRATA_HALO_Q4_BUILD) || defined(GOLDCREST_FLASH_T2_BUILD)) && defined(__HIPCC__) && !defined(STRATA_HIP_GFX906)
+static bool halo_rank_decode() {
+#if defined(GOLDCREST_FLASH_T2_BUILD)
+    return halo_joint_decode();
+#else
+    return halo_joint_decode() && qsa_halo_mode();
+#endif
+}
+#endif
+
 // STRATA_HALO_Q4: the prompt's exact scorer (block_scores_thread_kernel, the warp kernel's bits) from this many live blocks
 // up on the Strix Halo (default 1024 blocks = 4K tokens; STRATA_HALO_Q4_SCORES_MIN overrides).  The gfx12 default above
 // starts at 16385.
@@ -4433,12 +4455,12 @@ void qsa_block_scores(const ::strata::operations::SelectorOp& dispatch_policy, c
         std::fprintf(stderr, "qsa_block_scores: unsupported indexer geometry\n");
         std::exit(1);
     }
-#if defined(STRATA_HALO_Q4_BUILD) && defined(__HIPCC__) && !defined(STRATA_HIP_GFX906)
-    // Captured, non-paged Qwen4 decode. Retain the generic path for explicit
+#if (defined(STRATA_HALO_Q4_BUILD) || defined(GOLDCREST_FLASH_T2_BUILD)) && defined(__HIPCC__) && !defined(STRATA_HIP_GFX906)
+    // Captured, non-paged decode. Retain the generic path for explicit
     // row overrides and wide/prefill calls with a known active-block count.
-    static const bool halo_index = strata::core::halo_q4_dflash2();
+    const bool halo_index = halo_joint_decode() || (strata::core::halo_q4_dflash2() && strata::core::halo_q4_fast());
     if (halo_index && dispatch_policy.multi && !dispatch_policy.rows && active_blocks <= 0 && nq <= MQ &&
-        max_blocks > 0 && max_blocks <= 0x03ffffff && strata::core::halo_q4_fast()) {
+        max_blocks > 0 && max_blocks <= 0x03ffffff) {
         switch (nq) {
 #define HALO_INDEX_CASE(T) \
             case T: halo_index_launch<T>(pooled, dead, q_idx, steps, (int) max_blocks, scores, (cudaStream_t) stream); break
@@ -5537,16 +5559,18 @@ void qsa_block_topk(const ::strata::operations::SelectorOp& dispatch_policy, con
     const int64_t reach = counted && active_blocks < max_blocks ? active_blocks : max_blocks;
     const int64_t fit = (int64_t) TK_T * (counted ? TK_PER_MAX : TK_PER);
 #if defined(__HIPCC__)
-#if defined(STRATA_HALO_Q4_BUILD)
-    static const int use_rank = ::strata::core::halo_q4_sustained() ? 1 : 0;
+#if (defined(STRATA_HALO_Q4_BUILD) || defined(GOLDCREST_FLASH_T2_BUILD))
+    const bool use_rank = halo_rank_decode();
     if (use_rank && !old && !counted && nq <= 8 && s.idx_block == 4 && max_blocks > 0 && max_blocks <= 65538 &&
-        cap >= qsa_selection_width(kTopkMaxCells, s) && qsa_halo_mode() && ::strata::core::halo_q4_dflash2()) {
+        cap >= qsa_selection_width(kTopkMaxCells, s)) {
         halo_rank_cells<1024, 8, 8, 8>
             <<<(unsigned)nq, 1024, 0, (cudaStream_t)stream>>>(scores, steps, max_blocks, cap, ids);
         const cudaError_t e = cudaGetLastError();
         if (e != cudaSuccess) { std::fprintf(stderr, "qsa_block_topk (rank) %s\\n", cudaGetErrorString(e)); std::exit(1); }
         return;
     }
+#endif
+#if defined(STRATA_HALO_Q4_BUILD)
     if (!old && counted && nq >= 128 && s.idx_block == 4 && cap >= qsa_selection_width(kTopkMaxCells, s) && reach <= 8192 &&
         (dispatch_policy.min_blocks < 0 || dispatch_policy.min_blocks == 4096) && qsa_halo_mode() &&
         ::strata::core::halo_q4_wide()) {
@@ -5798,11 +5822,10 @@ void qsa_block_topk_long(const float* scores, const int32_t* steps, int64_t nq, 
 #if STRATA_SELECT_LONG_BUILT
     // several CTAs per query through the caller's scratch (decode calls: no active count, a few queries)
     static const bool old = std::getenv("STRATA_TOPK_OLD") != nullptr;
-#if defined(STRATA_HALO_Q4_BUILD) && defined(__HIPCC__)
-    static const int long_rank = ::strata::core::halo_q4_sustained() ? 1 : 0;
+#if (defined(STRATA_HALO_Q4_BUILD) || defined(GOLDCREST_FLASH_T2_BUILD)) && defined(__HIPCC__)
+    const bool long_rank = halo_rank_decode();
     if (long_rank && nq > 0 && nq <= 8 && active_blocks <= 0 && !old && s.idx_block == R && max_blocks > 0 &&
-        max_blocks <= 65538 && cap >= qsa_selection_width(kTopkMaxCells, s) && qsa_halo_mode() &&
-        ::strata::core::halo_q4_dflash2()) {
+        max_blocks <= 65538 && cap >= qsa_selection_width(kTopkMaxCells, s)) {
         halo_rank_cells<1024, 8, 8, 32>
             <<<(unsigned)nq, 1024, 0, (cudaStream_t)stream>>>(scores, steps, max_blocks, cap, ids);
         const cudaError_t e = cudaGetLastError();

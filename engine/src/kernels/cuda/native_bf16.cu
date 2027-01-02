@@ -1,4 +1,5 @@
 #include "strata/core/halo_q4.hpp"
+#include "strata/core/flash_t2.hpp"
 #include "strata/core/bw_dense_defaults.hpp"
 #include "strata/core/q4_opt.hpp"
 #include "strata/core/wide_lfuse_16.hpp"
@@ -379,25 +380,25 @@ __global__ void bf16_f32_mmvf_rows_kernel(const float* __restrict__ x, int64_t l
                     if (k < n_tok) y[(size_t) k * ldy + o0 + r] = acc[r][k];
 }
 
-#if defined(__HIPCC__) && !defined(STRATA_HIP_GFX906) && defined(STRATA_HALO_Q4_BUILD)
-// Decode-only fixed input shape. The same 256 owners see four BF16 pairs
+#if defined(__HIPCC__) && !defined(STRATA_HIP_GFX906) && (defined(STRATA_HALO_Q4_BUILD) || defined(GOLDCREST_FLASH_T2_BUILD))
+// For each input shape the same 256 owners see N / 512 BF16 pairs
 // apiece, in release order. Materialise just the eight active wave sums.
-template<int T, int Rows>
+template<int T, int Rows, int N = 2048>
 __global__ void __launch_bounds__(256) halo_bf16_short(
         const float* __restrict__ x, int64_t ldx, const uint16_t* __restrict__ w,
         float* __restrict__ y, int64_t ldy, int n_out,
         const uint16_t* w_aux, float* y_aux, int64_t ldy_aux) {
     constexpr int M = Rows * T;
     constexpr int P = s26ts::pow2_ceil(M);
-    static_assert(T > 0 && M <= 32);
+    static_assert(T > 0 && M <= 32 && N % 512 == 0);
     const int tid = threadIdx.x, lane = tid & 31;
     const int o = blockIdx.x * Rows;
     const bool aux = o >= n_out;
-    const auto* wp = reinterpret_cast<const uint32_t*>(aux ? w_aux : w + size_t(o) * 2048);
+    const auto* wp = reinterpret_cast<const uint32_t*>(aux ? w_aux : w + size_t(o) * N);
     __shared__ float part[M][8];
     float sum[P] = {};
 #pragma unroll
-    for (int b = 0; b < 4; ++b) {
+    for (int b = 0; b < N / 512; ++b) {
         const int p = b * 256 + tid;
         float2 in[T];
 #pragma unroll
@@ -406,7 +407,7 @@ __global__ void __launch_bounds__(256) halo_bf16_short(
 #pragma unroll
         for (int r = 0; r < Rows; ++r) {
             if (r > 0 && aux) break;
-            const uint32_t u = wp[r * 1024 + p];
+            const uint32_t u = wp[r * (N/2) + p];
             const float lo = __uint_as_float(u << 16);
             const float hi = __uint_as_float(u & 0xffff0000u);
 #pragma unroll
@@ -433,18 +434,31 @@ __global__ void __launch_bounds__(256) halo_bf16_short(
     }
 }
 
-template<int R>
+template<int R, int N = 2048>
 void halo_bf16_launch(const float* x, int64_t ldx, const uint16_t* w, float* y,
         int64_t ldy, int n_out, int n_tok, cudaStream_t st,
         const uint16_t* w_aux, float* y_aux, int64_t ldy_aux) {
     const unsigned grid = n_out / R + int(w_aux != nullptr);
-#define GC_SHORT(T) case T: halo_bf16_short<T, R><<<grid,256,0,st>>>(x,ldx,w,y,ldy,n_out,w_aux,y_aux,ldy_aux); break
+#define GC_SHORT(T) case T: halo_bf16_short<T, R, N><<<grid,256,0,st>>>(x,ldx,w,y,ldy,n_out,w_aux,y_aux,ldy_aux); break
     switch (n_tok) {
         GC_SHORT(1); GC_SHORT(2); GC_SHORT(3); GC_SHORT(4);
         GC_SHORT(5); GC_SHORT(6); GC_SHORT(7); GC_SHORT(8);
     }
 #undef GC_SHORT
 }
+#if defined(GOLDCREST_FLASH_T2_BUILD)
+static bool flash_bf16(const float* x, int64_t ldx, const uint16_t* w, float* y, int64_t ldy,
+        int n_out, int n_tok, cudaStream_t st, const uint16_t* w_aux = nullptr,
+        float* y_aux = nullptr, int64_t ldy_aux = 0) {
+    if (!strata::core::flash::enabled || n_tok < 1 || n_tok > 8 || (ldx & 1) ||
+        (reinterpret_cast<uintptr_t>(x) & 7u) || (reinterpret_cast<uintptr_t>(w) & 3u) ||
+        (reinterpret_cast<uintptr_t>(w_aux) & 3u)) return false;
+    if (w_aux ? (n_out != 512 || !y_aux)
+              : (n_out != 48 && n_out != 64 && n_out != 256 && n_out != 512 && n_out != 1024)) return false;
+    halo_bf16_launch<1, 2560>(x, ldx, w, y, ldy, n_out, n_tok, st, w_aux, y_aux, ldy_aux);
+    return true;
+}
+#endif
 #endif
 
 template <int B>
@@ -470,6 +484,12 @@ void launch_rows(const float* x, int64_t ldx, const uint16_t* w, float* y, int64
             }
             return;
         }
+    }
+#endif
+#if defined(__HIPCC__) && !defined(STRATA_HIP_GFX906) && defined(GOLDCREST_FLASH_T2_BUILD)
+    if constexpr (B == 256) {
+        if (ts && n_in == 2560 && flash_bf16(x, ldx, w, y, ldy, n_out, n_tok, st, w_aux, y_aux, ldy_aux))
+            return;
     }
 #endif
     if (w_aux != nullptr) {   // S26 STRATA_LFUSE: + one aux row block
@@ -2433,6 +2453,15 @@ void bf16_gemv_fp32_mmvf_multi(const float* x, int64_t ldx, const uint16_t* w, f
     }
     const cudaStream_t st = (cudaStream_t) stream;
     static const bool rows = [] { const char* v = std::getenv("STRATA_MMVF_ROWS"); return v && v[0] == '1'; }();
+#if defined(__HIPCC__) && !defined(STRATA_HIP_GFX906) && defined(GOLDCREST_FLASH_T2_BUILD)
+    if (rows && n_in == 2560 && n_out == 48 && mmvf_block_size(n_in) == 256 &&
+        (mmvf_fast() & 2) == 0 && flash_bf16(x, ldx, w, y, ldy, (int) n_out, n_tok, st)) {
+        const cudaError_t result = cudaGetLastError();
+        if (result != cudaSuccess)
+            throw std::runtime_error(std::string("flash_bf16 multi launch: ") + cudaGetErrorString(result));
+        return;
+    }
+#endif
     if (rows && n_out >= 64 && n_tok <= 8) {   // (the opt-in rows kernels hold 8 columns: a wider window takes the switch below)
         const int ni = (int) n_in, no = (int) n_out;
         switch (mmvf_block_size(n_in)) {
@@ -2501,6 +2530,15 @@ void bf16_gemv_fp32_mmvf(const float* x, const uint16_t* w, float* y,
         (reinterpret_cast<uintptr_t>(y) & 3u) != 0)
         throw std::invalid_argument("bf16_gemv_fp32_mmvf: null or misaligned pointer");
     const cudaStream_t st = (cudaStream_t) stream;
+#if defined(__HIPCC__) && !defined(STRATA_HIP_GFX906) && defined(GOLDCREST_FLASH_T2_BUILD)
+    if (n_in == 2560 && mmvf_block_size(n_in) == 256 && (mmvf_fast() & 2) == 0 &&
+        flash_bf16(x, n_in, w, y, n_out, (int) n_out, 1, st)) {
+        const cudaError_t result = cudaGetLastError();
+        if (result != cudaSuccess)
+            throw std::runtime_error(std::string("flash_bf16 launch: ") + cudaGetErrorString(result));
+        return;
+    }
+#endif
 #define STRATA_MMVF_CASE(N) case N: \
     bf16_f32_mmvf_kernel<N><<<(unsigned) n_out, N, 0, st>>>(x, w, y, (int) n_in, mmvf_fast()); break
     switch (mmvf_block_size(n_in)) {

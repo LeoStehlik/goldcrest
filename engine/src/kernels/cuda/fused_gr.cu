@@ -1,4 +1,7 @@
 // src/kernels/cuda/fused_gr.cu - see include/strata/kernels/fused_gr.hpp.
+#if defined(GOLDCREST_FLASH_T2_BUILD)
+#include "strata/core/flash_t2.hpp"
+#endif
 #include "strata/core/emulate.hpp"
 #include "strata/core/sm75_series.hpp"
 #include "strata/core/sm120_series.hpp"
@@ -2443,7 +2446,7 @@ __global__ void __launch_bounds__(THREADS) gr_up_q8_kernel(GrMulti m, const floa
 
 // STRATA_HC_Q8 on HIP gfx12: gr_up_q8_kernel with 32 columns / 512 threads a block, so a block owns a whole q8_1 group
 // (STRATA_QFUSE_HC: no counter, no fence; the same arithmetic per value as gr_up_q8_kernel)
-template <int T, int G = 1, bool Stripe = false>
+template <int T, int G = 1, bool Stripe = false, bool Transpose = false>
 __global__ void __launch_bounds__(Q32_THREADS) gr_up_q8_q32_kernel(GrMulti m, const float* __restrict__ part,
                                                            const float* __restrict__ ssg) {
     __shared__ __align__(16) float lo[T][LR];
@@ -2527,6 +2530,9 @@ __global__ void __launch_bounds__(Q32_THREADS) gr_up_q8_q32_kernel(GrMulti m, co
             const int c = r / Q32_COLS, dd = r - c * Q32_COLS, i = c * N + d0 + dd;
             float rv = rvA[bf][gg];
             float mine = 0.0f;
+            static_assert(!Transpose || (Stripe && T <= 8));
+            constexpr int P = Transpose ? s26ts::pow2_ceil(T) : 1;
+            float partial[P] = {};
 #pragma unroll
             for (int k = 0; k < T; ++k) {
                 float acc = 0.0f;
@@ -2539,10 +2545,19 @@ __global__ void __launch_bounds__(Q32_THREADS) gr_up_q8_q32_kernel(GrMulti m, co
                         acc = fmaf(w[bf][gg][s].z, x.z, acc); acc = fmaf(w[bf][gg][s].w, x.w, acc);
                     }
                 }
-                acc = warp_sum(acc);
-                if (lane == k) mine = acc;
+                if constexpr (Transpose) {
+                    partial[k] = acc;
+                } else {
+                    acc = warp_sum(acc);
+                    if (lane == k) mine = acc;
+                }
             }
-            if constexpr (Stripe) {
+            if constexpr (Transpose) {
+                // Reduce the T independent dots together, preserving their addition order.
+                const int k = s26ts::tsum_token<P>(lane);
+                const float v = s26ts::tsum<P>(partial, lane);
+                if (k < T && lane == s26ts::tsum_lane<P>(k)) g[k][c][dd] = v;
+            } else if constexpr (Stripe) {
                 // Hand one dot product per stream and column to its owner.
                 if (lane < T) g[lane][c][dd] = mine;
             } else if (lane < T) {
@@ -5971,6 +5986,14 @@ template <int T> void launch_q8_t(const GrMulti& m, float* part, float* ssg, cud
     if (m.a[0].q8_mixed != nullptr && qfuse_hc_local()) {   // HIP (not gfx906): the block owns a q8_1 group
         static const int upg = [] { const char* v = std::getenv("STRATA_GR_Q32_G"); const int g = v ? std::atoi(v) : 1; return g == 2 || g == 4 || g == 8 ? g : 1; }();
 #if defined(__HIPCC__) && !defined(STRATA_HIP_GFX906)
+#if defined(GOLDCREST_FLASH_T2_BUILD)
+        if constexpr (N == 2560 && HC == 4 && LR == 320 && T <= 8) {
+            if (strata::core::flash::enabled && upg == 1) {
+                gr_up_q8_q32_kernel<T, 1, true, true><<<Q32_BLOCKS, Q32_THREADS, 0, st>>>(m, part, ssg);
+                return;
+            }
+        }
+#endif
         if constexpr (N == 2048 && HC == 4 && LR == 256 && T <= 8) {
             static const bool active = strata::core::halo_q4_env("GOLDCREST_Q4_DECODE");
             if (active && upg == 1 && strata::core::halo_q4_fast()) {

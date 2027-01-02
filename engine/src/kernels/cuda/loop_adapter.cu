@@ -1,5 +1,9 @@
 // src/kernels/cuda/loop_adapter.cu - Looped Qwen3.8-Flash-Next (qwen4_exp) safetensors loader & CUDA kernels.
 #include "strata/kernels/loop_adapter.hpp"
+#if defined(GOLDCREST_FLASH_T2_BUILD)
+#include "strata/core/flash_t2.hpp"
+#include "s26_tsum.cuh"
+#endif
 #include "strata/core/pinned.hpp"
 #include "strata/core/geometry.hpp"
 #include "../loop_vheads.hpp"
@@ -30,6 +34,13 @@ constexpr int kMaxRank = 128;
 constexpr int kMaxDevices = 16;
 constexpr int kCublasMinTok = 8;
 constexpr float kRmsEps = 1e-6f;
+
+bool loop_blas_eligible(int n_tok, cublasHandle_t handle) {
+#if defined(GOLDCREST_FLASH_T2_BUILD)
+    if (n_tok == 8 && strata::core::flash::aligned()) return false;
+#endif
+    return n_tok >= kCublasMinTok && handle != nullptr;
+}
 
 struct HostTensor {
     std::vector<int64_t> shape;
@@ -380,6 +391,104 @@ __global__ void grouped_rmsnorm_kernel(const float* __restrict__ x, const float*
         yr[i] = xr[i] * inv * wr[i];
     }
 }
+
+#if defined(GOLDCREST_FLASH_T2_BUILD)
+// 32 output channels by up to eight tokens. Adjacent lanes read consecutive
+// weights, then the block reuses them across the window. Padding keeps the
+// per-channel reads in distinct LDS banks. Keep the original accumulation order.
+template<bool Workspace = false>
+__global__ void flash_mixer_kernel(const float* __restrict__ x, const float* __restrict__ tmp,
+                                   const float* __restrict__ mix_b, const float* __restrict__ g_eff,
+                                   const float* __restrict__ dk_eff, float* __restrict__ out, int nt,
+                                   const float* ns = nullptr, const float* rms = nullptr) {
+    constexpr int width = 10240, rank = 128;
+    const int tid = threadIdx.x;
+    const int first = blockIdx.x * 32;
+    const int j = first + tid % 32;
+    const int t = tid / 32;
+    __shared__ float panel[32][rank + 1];
+#pragma unroll 4
+    for (int k = tid; k < 32 * rank; k += 256) panel[k / rank][k % rank] = mix_b[first * rank + k];
+    __syncthreads();
+    if (t >= nt) return;
+    float delta = 0.0f;
+#pragma unroll 16
+    for (int r = 0; r < rank; ++r) delta += tmp[t * rank + r] * panel[tid % 32][r];
+    const int idx = t * width + j;
+    const float xv = x[idx];
+    if constexpr (Workspace) {
+        const float h = ns[idx] * rms[4 * t + j / 2560];
+        out[idx] = xv + dk_eff[j] * (h - xv) + g_eff[j] * delta;
+    } else {
+        out[idx] = xv + dk_eff[j] * xv + g_eff[j] * delta;
+    }
+}
+
+// Blocks and 32-lane sums follow lora_proj_a_f32_kernel. For the mixer,
+// reuse each weight for four consecutive tokens with independent sums.
+template<int Inputs, int Group, int Unroll, bool Workspace = false>
+__global__ void __launch_bounds__(256) flash_lora_a(
+        const float* __restrict__ x, int ld, const float* __restrict__ a,
+        float* __restrict__ tmp, int rank, int nt, const float* extra = nullptr) {
+    const int row = blockIdx.x, first = Group * blockIdx.y, tid = threadIdx.x;
+    const auto* w = a + row * Inputs * (Workspace ? 2 : 1);
+    float sum[Group] = {};
+    const float* src[Group];
+#pragma unroll
+    for (int j = 0; j < Group; ++j) src[j] = x + (Group == 1 ? first : min(first + j, nt - 1)) * ld;
+#pragma unroll Unroll
+    for (int k = tid; k < Inputs; k += 256) {
+        const float v = w[k];
+#pragma unroll
+        for (int j = 0; j < Group; ++j) {
+            if constexpr (Workspace) {
+                const int t = min(first + j, nt - 1);
+                sum[j] += src[j][k] * v + extra[t * Inputs + k] * w[Inputs + k];
+            } else {
+                sum[j] += src[j][k] * v;
+            }
+        }
+    }
+    __shared__ float part[Group][8];
+    const int lane = tid % 32, wave = tid / 32;
+#pragma unroll
+    for (int j = 0; j < Group; ++j) {
+        float p = s26ts::tplain<16>(sum[j]);
+        if (lane == 0) part[j][wave] = p;
+    }
+    __syncthreads();
+    if (wave < Group) {
+        float p = s26ts::tplain<16>(lane < 8 ? part[wave][lane] : 0.0f);
+        if (lane == 0 && first + wave < nt) tmp[(first + wave) * rank + row] = p;
+    }
+}
+
+__global__ void __launch_bounds__(256) flash_lora_b(
+        const float* __restrict__ tmp, const float* __restrict__ b,
+        float* __restrict__ y, int ld, int cols) {
+    const int row = 256 * blockIdx.x + threadIdx.x, t = blockIdx.y;
+    if (row >= cols) return;
+    float acc = 0.0f;
+#pragma unroll
+    for (int i = 0; i < 16; ++i) acc += tmp[t * 16 + i] * b[row * 16 + i];
+    y[t * ld + row] += acc;
+}
+
+static bool flash_lora(const float* x, int ld, const float* a, float* tmp,
+                       int dim, int rank, int nt, cudaStream_t cs) {
+    if (nt < 1 || nt > 8) return false;
+    if (rank == 128 && dim == 10240) {
+        flash_lora_a<10240, 4, 5><<<dim3(rank, (nt + 3) / 4), 256, 0, cs>>>(x, ld, a, tmp, rank, nt);
+    } else if (rank == 16 && dim == 2560) {
+        flash_lora_a<2560, 1, 5><<<dim3(rank, nt), 256, 0, cs>>>(x, ld, a, tmp, rank, nt);
+    } else if (rank == 16 && dim == 6144) {
+        flash_lora_a<6144, 1, 24><<<dim3(rank, nt), 256, 0, cs>>>(x, ld, a, tmp, rank, nt);
+    } else if (rank == 16 && dim == 640) {
+        flash_lora_a<640, 1, 3><<<dim3(rank, nt), 256, 0, cs>>>(x, ld, a, tmp, rank, nt);
+    } else return false;
+    return true;
+}
+#endif
 
 // Project A: tmp[t, r] = sum_k x[t, k] * A[r, k]
 // Launch: grid(rank, n_tok), block(256)
@@ -1520,7 +1629,7 @@ void loop_workspace_entry(const float* anchor, const float* m_prev, float* R_out
     const int n_embd = (int) la.n_embd;
     const int hc = (int) la.hc;
     const int rank = la.entry_rank;
-    const bool use_blas = (n_tok >= kCublasMinTok && st.blas != nullptr);
+    const bool use_blas = loop_blas_eligible(n_tok, st.blas);
     const float one = 1.0f, zero = 0.0f;
     if (use_blas) cublasSetStream(st.blas, cs);
 
@@ -1547,6 +1656,16 @@ void loop_workspace_entry(const float* anchor, const float* m_prev, float* R_out
                 a_ptr, st.d_ws_ns, st.d_ws_rms, st.d_ws_na, st.we.gs_eff[(size_t) pass_idx],
                 st.we.gm_eff[(size_t) pass_idx], o_ptr, n_embd, hc, hc_dim);
         } else {
+#if defined(GOLDCREST_FLASH_T2_BUILD)
+            if (strata::core::flash::enabled && nt <= 8 && hc == 4 && n_embd == 2560 && hc_dim == 10240 && rank == 128) {
+                flash_lora_a<10240, 4, 10, true><<<dim3(rank, (nt + 3) / 4), 256, 0, cs>>>(
+                    st.d_ws_ns, hc_dim, st.we.entry_a, st.d_lora_tmp, rank, nt, st.d_ws_na);
+                flash_mixer_kernel<true><<<320, 256, 0, cs>>>(a_ptr, st.d_lora_tmp, st.we.entry_b,
+                    st.we.gm_eff[(size_t) pass_idx], st.we.gs_eff[(size_t) pass_idx], o_ptr, nt,
+                    st.d_ws_ns, st.d_ws_rms);
+                continue;
+            }
+#endif
             workspace_proj_a_kernel<<<dim3((unsigned) rank, (unsigned) nt), 256, 0, cs>>>(
                 st.d_ws_ns, st.d_ws_na, st.we.entry_a, st.d_lora_tmp, hc_dim, rank);
             workspace_combine_kernel<<<dim3((unsigned) ((hc_dim + 255) / 256), (unsigned) nt), 256, 0, cs>>>(
@@ -1568,7 +1687,7 @@ void loop_cross_pass_mixer(const float* x, const float* m_prev, float* R_out, in
     const int n_embd = (int) la.n_embd;
     const int hc = (int) la.hc;
     const int rank = la.mixer_rank;
-    const bool use_blas = (n_tok >= kCublasMinTok && st.blas != nullptr);
+    const bool use_blas = loop_blas_eligible(n_tok, st.blas);
     const float one = 1.0f, zero = 0.0f;
     if (use_blas) cublasSetStream(st.blas, cs);
 
@@ -1616,6 +1735,14 @@ void loop_cross_pass_mixer(const float* x, const float* m_prev, float* R_out, in
             mixer_combine_delta_kernel<<<dim3((unsigned) ((hc_dim + 255) / 256), (unsigned) nt), 256, 0, cs>>>(
                 x_ptr, st.d_ws_na, mx.g_eff[(size_t) pass_idx], mx.dk_eff[(size_t) pass_idx], o_ptr, hc_dim);
         } else {
+#if defined(GOLDCREST_FLASH_T2_BUILD)
+            if (strata::core::flash::enabled && rank == 128 && hc_dim == 10240 &&
+                flash_lora(st.d_ws_ns, hc_dim, mx.mix_a, st.d_lora_tmp, hc_dim, rank, nt, cs)) {
+                flash_mixer_kernel<<<320, 256, 0, cs>>>(x_ptr, st.d_lora_tmp, mx.mix_b,
+                    mx.g_eff[(size_t) pass_idx], mx.dk_eff[(size_t) pass_idx], o_ptr, nt);
+                continue;
+            }
+#endif
             lora_proj_a_f32_kernel<<<dim3((unsigned) rank, (unsigned) nt), 256, 0, cs>>>(
                 st.d_ws_ns, hc_dim, mx.mix_a, st.d_lora_tmp, hc_dim, rank);
             mixer_combine_kernel<<<dim3((unsigned) ((hc_dim + 255) / 256), (unsigned) nt), 256, 0, cs>>>(
@@ -1635,7 +1762,7 @@ void loop_lora_add(const float* x, int x_ld, float* y, int y_ld, int pass, int64
         (target == LoopTarget::kShGate || target == LoopTarget::kShUp || target == LoopTarget::kShDown);
     float* tmp = is_sh ? st.d_sh_lora_tmp : st.d_lora_tmp;
     // Note: shared_expert in verify decode runs on a side stream (n_tok <= 8); prefill is single-stream.
-    const bool use_blas = (n_tok >= kCublasMinTok && st.blas != nullptr);
+    const bool use_blas = loop_blas_eligible(n_tok, st.blas);
     const float one = 1.0f, zero = 0.0f;
     if (use_blas) cublasSetStream(st.blas, cs);
 
@@ -1649,6 +1776,14 @@ void loop_lora_add(const float* x, int x_ld, float* y, int y_ld, int pass, int64
             cublasSgemm(st.blas, CUBLAS_OP_T, CUBLAS_OP_N, lp->out_dim, nt, lp->rank, &one, lp->b_eff, lp->rank, tmp,
                         lp->rank, &one, yp, y_ld);
         } else {
+#if defined(GOLDCREST_FLASH_T2_BUILD)
+            if (strata::core::flash::enabled && lp->rank == 16 &&
+                flash_lora(xp, x_ld, lp->a, tmp, lp->in_dim, lp->rank, nt, cs)) {
+                flash_lora_b<<<dim3((lp->out_dim + 255) / 256, nt), 256, 0, cs>>>(
+                    tmp, lp->b_eff, yp, y_ld, lp->out_dim);
+                continue;
+            }
+#endif
             lora_proj_a_f32_kernel<<<dim3((unsigned) lp->rank, (unsigned) nt), 256, 0, cs>>>(xp, x_ld, lp->a, tmp,
                                                                                              lp->in_dim, lp->rank);
             lora_proj_b_add_kernel<<<dim3((unsigned) ((lp->out_dim + 255) / 256), (unsigned) nt), 256, 0, cs>>>(
@@ -1666,7 +1801,7 @@ void loop_lora_add_f16(const uint16_t* x_f16, int x_ld, float* y, int y_ld, int 
     const bool is_sh =
         (target == LoopTarget::kShGate || target == LoopTarget::kShUp || target == LoopTarget::kShDown);
     float* tmp = is_sh ? st.d_sh_lora_tmp : st.d_lora_tmp;
-    const bool use_blas = (n_tok >= kCublasMinTok && st.blas != nullptr && st.d_f16_tmp != nullptr &&
+    const bool use_blas = (loop_blas_eligible(n_tok, st.blas) && st.d_f16_tmp != nullptr &&
                            lp->in_dim <= st.max_f16_in_dim);
     const float one = 1.0f, zero = 0.0f;
     if (use_blas) cublasSetStream(st.blas, cs);
@@ -1708,7 +1843,7 @@ void loop_lora_add_gated(const float* x, int x_ld, float* y, int y_ld, int pass,
     LoopAdapterStore& st = current_store();
     cudaStream_t cs = static_cast<cudaStream_t>(stream);
     float* tmp = st.d_lora_tmp;
-    const bool use_blas = (n_tok >= kCublasMinTok && st.blas != nullptr);
+    const bool use_blas = loop_blas_eligible(n_tok, st.blas);
     const float one = 1.0f, zero = 0.0f;
     if (use_blas) cublasSetStream(st.blas, cs);
     for (int t0 = 0; t0 < n_tok; t0 += kChunkTok) {

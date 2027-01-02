@@ -943,6 +943,12 @@ private:
     // Resident prompt windows with the reference arithmetic, never used for decoding.
     cudaGraphExec_t prompt_exec_[2][9] = {};
     bool prompt_launched_[2][9] = {};
+#if defined(GOLDCREST_FLASH_T2_BUILD)
+    // Only the eight-row T2 prompt graph differs from its decode graph.
+    // Keep a second copy for temporary loss of expert residency.
+    cudaGraphExec_t flash_prompt_nr_[2] = {};
+    bool flash_launched_nr_[2] = {};
+#endif
     size_t drop_prompt_graphs();
 #endif
     const strata::spec::TreePlan* active_tree_ = nullptr;

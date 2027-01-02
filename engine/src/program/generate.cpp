@@ -95,6 +95,10 @@
 #include "strata/core/layer.hpp"
 #include "strata/core/q4_opt.hpp"
 #include "strata/core/halo_q4.hpp"
+#if defined(GOLDCREST_FLASH_T2_BUILD)
+#include "strata/core/flash_t2.hpp"
+#include "strata/core/flash_window.hpp"
+#endif
 #include "strata/core/kqp_amd.hpp"
 #include "strata/core/kv_grow_rules.hpp"
 #include "strata/core/slot_gdn_vmm.hpp"
@@ -1703,6 +1707,13 @@ void usage() {
                  "  --cvec-mode add|project  h += s v (default) or h -= s (h.v) v with v unit\n"
                  "  --cvec-dir per-layer|single:L  each layer's own direction (default) or layer L's everywhere (project)\n"
 #ifdef STRATA_WITH_LOOP
+#if defined(GOLDCREST_FLASH_T2_BUILD)
+                 "  Flash-Next T2 opt-in on gfx1151 for --serve with the tiled adapter and linear DFlash2\n"
+                 "                       GOLDCREST_FLASH_T2=1 STRATA_DF2_HEAD=native GOLDCREST_FLASH_PROJECTION=FILE\n"
+                 "                       --spec 8 --draft dflash2 --draft-model PACK --draft-fallback none\n"
+                 "                       Omit --mtp-draft-vocab. Greedy requests adapt verification width unless\n"
+                 "                       --draft-conf fixes the confidence threshold. See docs/FLASH_NEXT_DECODE.md.\n"
+#endif
                  "  --loop-adapter FILE  Looped Qwen3.8-Flash-Next recurrent adapter (.safetensors + optional sibling .json)\n"
                  "  --loop-passes N      recurrent core passes T when --loop-adapter is set (default 2; supports 2..8; 2..3 for the Qwen4 dual-coda file)\n"
                  "  --loop-coda SET      Qwen4-35B-A3B-Loop.safetensors only: universal (Ultra / Balanced / GGUF, default) or compact (the Compact tier)\n"
@@ -6865,6 +6876,39 @@ int main(int argc, char** argv) {
                      o.loop_adapter.c_str());
     }
 #endif
+#if defined(GOLDCREST_FLASH_T2_BUILD)
+    if (strata::core::halo_q4_env("GOLDCREST_FLASH_T2")) {
+        const auto& loop = strata::kernels::loop_adapter();
+        const char* head = std::getenv("STRATA_DF2_HEAD");
+        const char* projection = std::getenv("GOLDCREST_FLASH_PROJECTION");
+        if (!o.serve || multi_gpu || !split_devs.empty() || primary_device != 0 || o.batch > 0 ||
+            !strata::core::halo_q4_card(primary_device) || !native_pack || g.n_layers != 48 || g.n_embd != 2560 ||
+            g.hc != 4 || g.n_vocab != strata::core::flash::vocabulary || g.n_expert != 512 || g.n_expert_used != 10 ||
+            g.ssm_state_size != 128 || g.ssm_k_heads != 16 || g.ssm_v_heads != 48 || g.qsa_interval != 4 ||
+            !loop.loaded() || loop.num_passes != 2 || loop.mode != "gated_workspace" || loop.dual_coda ||
+            loop.core_start != 16 || loop.core_end != 32 || loop.mixer_rank != 128 || !loop.tiled_vheads) {
+            std::fprintf(stderr, "Goldcrest: Flash-Next T2 needs single-device gfx1151 serve, the native Flash-Next "
+                                 "pack and the two-pass adapter with STRATA_LOOP_VHEAD_ORDER=tiled\n");
+            return 2;
+        }
+        if (o.draft != "dflash2" || o.draft_auto || o.draft_fallback != "none" || o.draft_model.empty() ||
+            o.spec != 8 || (o.mtp_max_t && o.mtp_max_t != 8) || !o.mtp_draft_vocab.empty() ||
+            !head || std::strcmp(head, "native") || !projection || !*projection ||
+            strata::core::halo_q4_env("STRATA_UBTREE")) {
+            std::fprintf(stderr, "Goldcrest: Flash-Next T2 needs --draft dflash2 --draft-model PACK "
+                                 "--draft-fallback none --spec 8, STRATA_DF2_HEAD=native and "
+                                 "GOLDCREST_FLASH_PROJECTION with no tree or draft vocabulary file\n");
+            return 2;
+        }
+        strata::core::flash::enabled = true;
+        if (!o.draft_conf_set) {
+            // Fixed fallback for sampling and requests with custom window rules.
+            o.draft_conf = 0.6;
+            std::fprintf(stderr, "Goldcrest: Flash-Next T2 adaptive width for greedy requests\n");
+        }
+        std::fprintf(stderr, "Goldcrest: Flash-Next T2 on gfx1151, aligned verification through eight rows\n");
+    }
+#endif
     const int64_t mtp_drafter_mib =
         !o.mtp.empty() ? strata::core::MtpDrafter::reserve_mib(o.mtp, strata::program::stage_reserve::kDrafterMib)
                        : strata::program::stage_reserve::kDrafterMib;
@@ -11708,6 +11752,19 @@ int main(int argc, char** argv) {
             ? (int64_t) g.n_layers * (int64_t) g.n_expert : 0;
         int64_t slots = strata::core::cap_auto_cache_slots(auto_slots.slots, (int64_t) profile.size(), model_experts);
         if (uma_clamped) uma_cache_cap_b = std::max<int64_t>(slots, 0) * blob;   // in the blob the slots were counted in (the mean one on a mixed pack)
+#if defined(GOLDCREST_FLASH_T2_BUILD)
+        // A truncated per-layer mean leaves Flash-Next 16 KiB short of its final
+        // expert. Restore the exact byte count only within the original UMA budget.
+        if (strata::core::flash::enabled && uma_clamped && slots == model_experts &&
+            (int64_t)profile.size() == slots) {
+            const uint64_t need = sum_b * (uint64_t)g.n_expert;
+            if (need > (uint64_t)uma_cache_cap_b && need <= (uint64_t)auto_slots.slots * (uint64_t)blob) {
+                std::fprintf(stderr, "Goldcrest: Flash-Next full expert cache, %llu bytes restored after rounding\n",
+                             (unsigned long long)(need - (uint64_t)uma_cache_cap_b));
+                uma_cache_cap_b = (int64_t)need;
+            }
+        }
+#endif
 #if defined(STRATA_GPU_METAL)
         // Metal: the decode window reads its experts from its own arena (metal/src/engine/window.cpp), and the device copies the shared host
         // code makes - this cache included - are given back before the arena is sized.  An auto cache of everything that is "free" (14.56 GiB on
@@ -17315,6 +17372,12 @@ int main(int argc, char** argv) {
 #else  // not STRATA_RTX30_CUDA: the base text
                 : strata::core::r9700_q4_draft_part("STRATA_R9700_Q4_DF2_TREE", true);
 #endif  // STRATA_RTX30_CUDA
+#if defined(GOLDCREST_FLASH_T2_BUILD)
+            if (strata::core::flash::enabled && ubtree_want) {
+                std::fprintf(stderr, "Goldcrest: Flash-Next T2 requires linear DFlash2 verification\n");
+                return 1;
+            }
+#endif
             if (ubtree_want && !multi_gpu && n_stages == 1 && ple_tree_ok) {
 #ifdef STRATA_RTX30_CUDA
                 if ((strata::core::r9700_q4_draft_active() && o.spec > 8) ||
@@ -17851,6 +17914,9 @@ int main(int argc, char** argv) {
 #ifdef STRATA_WITH_LOOP
             if (strata::kernels::loop_adapter().loaded()) {
                 const auto& lad = strata::kernels::loop_adapter();
+#if defined(GOLDCREST_FLASH_T2_BUILD)
+                if (strata::core::flash::enabled) c.switches.emplace_back("goldcrest_flash_t2", 1);
+#endif
                 c.switches.push_back({"loop_passes", lad.num_passes});
                 c.switches.push_back({"loop_core_start", lad.core_start});
                 c.switches.push_back({"loop_core_end", lad.core_end});
@@ -28882,7 +28948,14 @@ int main(int argc, char** argv) {
                         rw_ok = ver.run_slot_rows(d_rows, T, win.data(), d_pos, win_pool_fn, win_pool_user, outw.data(), e);
                     } else {
 #if defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906)
-                        if (reference_read)
+#if defined(GOLDCREST_FLASH_T2_BUILD)
+                        // A request can bypass the second pass. Its prompt and decode
+                        // already agree. Leave the separate eight-row graph with T2.
+                        const bool flash_prompt = strata::core::flash::enabled && req_loop_passes == 2 && T == 8;
+#else
+                        constexpr bool flash_prompt = false;
+#endif
+                        if (reference_read || flash_prompt)
                             rw_ok = ver.run_reference_prompt(T, win.data(), q, win_pool_fn, win_pool_user, outw.data(), e);
                         else
 #endif
@@ -32495,6 +32568,13 @@ int main(int argc, char** argv) {
 #endif  // STRATA_RTX30_CUDA
             static thread_local strata::core::R9700BigramSuffix srv_bigram;
             const bool srv_dink_on = !(hs_on && req_df2) && (req_df2 || srv_mtp_tree) && strata::core::r9700_q4_draft_part("STRATA_R9700_Q4_DF2_DINK", true) && !o.draft_conf_set;
+#if defined(GOLDCREST_FLASH_T2_BUILD)
+            strata::core::flash::Window flash_window;
+            const bool adaptive_flash = strata::core::flash::enabled && req_df2 && req_loop_passes == 2 &&
+                !o.draft_conf_set && req_spec_min_p <= 0.0 && !hs_on && !srv_dink_on && !batch_direct_slot &&
+                S_mtp == 8 && req_sp.greedy && req_sp.temperature <= 0.0f && hist_n == 0 &&
+                !req_sp.logit_bias && req_logprobs < 0 && fol == nullptr;
+#endif
             strata::core::HaloWindow halo_window;
             if (srv_dink_on && req_df2 && !batch_direct_slot && !multi_gpu && S_mtp <= 8 && req_sp.greedy &&
                 req_sp.temperature <= 0.0f && hist_n == 0 && !req_sp.logit_bias && req_logprobs < 0 && fol == nullptr &&
@@ -33192,6 +33272,10 @@ int main(int argc, char** argv) {
                         wr.chain_rows = chain_rows; wr.cap = S_mtp; wr.start = T; wr.spec_min_p = req_spec_min_p;
                         wr.draft_conf = o.draft_conf; wr.dprob = dprob.data();
                         T = strata::spec::choose_window(wr);
+#if defined(GOLDCREST_FLASH_T2_BUILD)
+                        if (adaptive_flash && req_draft_on && !first_window && !merged && !dfr_lookup)
+                            T = flash_window.choose(dprob.data(), S_mtp);
+#endif
                         if (hs_on && req_df2 && draft_on && !first_window) T = hs_ctrl.choose(dprob.data(), (int) dprob.size(), S_mtp);
                     }
                     if (first_window) T = merge_T > 0 ? merge_T : 1;
@@ -34216,6 +34300,10 @@ int main(int argc, char** argv) {
                     finish = "cancel";
                     break;
                 }
+#if defined(GOLDCREST_FLASH_T2_BUILD)
+                if (adaptive_flash && !first_window && !merged && !from_sfx && !dfr_lookup && !win_forced && chain_n == 0)
+                    flash_window.observe(T, a);
+#endif
                 if (timed_round) {
                     const double r_ms = std::chrono::duration<double, std::milli>(Clock::now() - round0).count();
                     if (r_ms > 0.1) {

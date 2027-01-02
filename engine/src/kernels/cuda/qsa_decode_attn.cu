@@ -1,6 +1,9 @@
+#if defined(GOLDCREST_FLASH_T2_BUILD)
+#include "strata/core/flash_t2.hpp"
+#endif
 #include "../../backends/cuda/native_bf16.cuh"
 #include "strata/core/dispatch_stats.hpp"
-#if defined(__HIPCC__) && !defined(STRATA_HIP_GFX906) && defined(STRATA_HALO_Q4_BUILD)
+#if defined(__HIPCC__) && !defined(STRATA_HIP_GFX906) && (defined(STRATA_HALO_Q4_BUILD) || defined(GOLDCREST_FLASH_T2_BUILD))
 #include "s26_tsum.cuh"
 #include "strata/core/halo_q4.hpp"
 #endif
@@ -873,13 +876,13 @@ __global__ void __launch_bounds__(THREADS) attn_chunk_q8_v3_kernel(const float* 
 #pragma unroll
     for (int h = 0; h < G; ++h) part_acc[((size_t) slot * G + h) * HD + t] = acc[h];
 }
-#if defined(__HIPCC__) && !defined(STRATA_HIP_GFX906) && defined(STRATA_HALO_Q4_BUILD)
+#if defined(__HIPCC__) && !defined(STRATA_HIP_GFX906) && (defined(STRATA_HALO_Q4_BUILD) || defined(GOLDCREST_FLASH_T2_BUILD))
 // Int8 decode only. Stage V bytes beside K, then replay each column in cell order.
-template<int VEC,int UNROLL,int HSEL,int S>
+template<int VEC,int UNROLL,int HSEL,int S,int Heads=G>
 __global__ void __launch_bounds__(256) halo_int8_chunk(
  const float* __restrict__ qs,QsaAttnPools p,const int32_t* __restrict__ ids,const int32_t* __restrict__ steps,int nh,int ps,float scale,
  float* __restrict__ part,float* __restrict__ maxima,float* __restrict__ sums,int nc,int cap,long long stride){
-    static_assert(G==8 && HD==256 && CHUNK==64 && KV_Q8_GROUP==64);
+    static_assert((Heads==8 || Heads==12) && Heads==G && Heads%HSEL==0 && HD==256 && CHUNK==64 && KV_Q8_GROUP==64);
     constexpr int W=8;
     const int cta=blockIdx.x,kv=blockIdx.y,z=blockIdx.z,t=threadIdx.x,warp=t>>5,lane=t&31;
     const int slot=kv*nc+cta;
@@ -909,15 +912,15 @@ __global__ void __launch_bounds__(256) halo_int8_chunk(
         unsigned miss=__ballot(r<0);
         if(!lane)invalid[warp]=miss;
     }
-    float qr[8][8];
-    __shared__ float lq[S?8:1][HD];
+    float qr[Heads][8];
+    __shared__ float lq[S?Heads:1][HD];
     if constexpr(S){
 #pragma unroll
-        for(int h=0;h<8;h++)lq[h][t]=qs[h*HD+t];
+        for(int h=0;h<Heads;h++)lq[h][t]=qs[h*HD+t];
         __syncthreads();
     }
 #pragma unroll
-    for(int h=0;h<8;h++)__builtin_memcpy(qr[h],(S?lq[h]:qs+h*256)+lane*8,32);
+    for(int h=0;h<Heads;h++)__builtin_memcpy(qr[h],(S?lq[h]:qs+h*256)+lane*8,32);
     __syncthreads();
 #pragma unroll UNROLL
     for(int it=0;it<8;it++){
@@ -931,21 +934,31 @@ __global__ void __launch_bounds__(256) halo_int8_chunk(
         }else{
             vb[i][lane]={0u,0u};if(lane<4)mul[i][lane]=0;
         }
-        float a[8]={};
+        float a[Heads==8 ? 8 : 16]={};
 #pragma unroll
-        for(int h=0;h<8;h++)a[h]=k[0]*qr[h][0]+k[1]*qr[h][1]+k[2]*qr[h][2]+k[3]*qr[h][3]+k[4]*qr[h][4]+k[5]*qr[h][5]+k[6]*qr[h][6]+k[7]*qr[h][7];
-        float f=s26ts::tsum<8>(a,lane);
-        if(!(lane&3))prob[i][lane>>2]=rr<0?-FLT_MAX:f*scale;
+        for(int h=0;h<Heads;h++)a[h]=k[0]*qr[h][0]+k[1]*qr[h][1]+k[2]*qr[h][2]+k[3]*qr[h][3]+k[4]*qr[h][4]+k[5]*qr[h][5]+k[6]*qr[h][6]+k[7]*qr[h][7];
+        // Match the reduction tree of each model's ordinary verifier.
+        if constexpr (Heads == 8) {
+            float f = s26ts::tsum<8>(a, lane);
+            if (!(lane & 3)) prob[i][lane >> 2] = rr < 0 ? -FLT_MAX : f * scale;
+        } else {
+            float f = reduce12_gfx906(a, lane);
+            int h = reduce12_head_of_lane(lane);
+            if (!(lane & 1) && h < Heads) prob[i][h] = rr < 0 ? -FLT_MAX : f * scale;
+        }
     }
     __syncthreads();
-    float a=prob[lane][warp],b=prob[lane+32][warp];
-    float m=warp_max(fmaxf(a,b));
-    float l=row[lane]<0?0:__expf(a-m),r=row[lane+32]<0?0:__expf(b-m);
-    prob[lane][warp]=l;prob[lane+32][warp]=r;
-    float sum=s26ts::tplain<16>(l+r);
-    if(!lane){maxima[warp]=m;sums[warp]=sum;}
+    for (int h = warp; h < Heads; h += W) {
+        float a = prob[lane][h], b = prob[lane + 32][h];
+        float m = warp_max(fmaxf(a, b));
+        float l = row[lane] < 0 ? 0 : __expf(a - m), r = row[lane + 32] < 0 ? 0 : __expf(b - m);
+        prob[lane][h] = l;
+        prob[lane + 32][h] = r;
+        float sum = Heads == 8 ? s26ts::tplain<16>(l + r) : warp_sum(l + r);
+        if (!lane) { maxima[h] = m; sums[h] = sum; }
+    }
     __syncthreads();
-    constexpr int L=HSEL, H=8/L;
+    constexpr int L=HSEL, H=Heads/L;
     const int d=(t%(256/L))*L,h0=(t/(256/L))*H;
     float acc[H][L]={};
     if((invalid[0]|invalid[1])==0){
@@ -3100,10 +3113,16 @@ void launch_chunks_batch(const float* q, const QsaAttnPools& pools, const int32_
 #if defined(__HIPCC__) && !defined(STRATA_HIP_GFX906)
     // Wave32 HIP: opt-in only, STRATA_ATTN_V3=1 (here it also overrides STRATA_ATTN_LANECELL=1, e.g. from
     // STRATA_GFX11_DEFAULTS).  Unset: upstream's HIP path below.  (the parity harness names its kernel: never the environment)
-#if defined(STRATA_HALO_Q4_BUILD)
-    if (kernel < 0 && kv_mode==1 && n_q<=8 && s.n_head_kv==2 && s.page_size==4 && cap<=2052 &&
-        attn_v3_on() && strata::core::halo_q4_dflash2() && strata::core::halo_q4_fast() && ::strata::core::halo_q4_sustained()) {
-        halo_int8_chunk<8,2,4,0><<<grid,256,0,st>>>(q,pools,ids,steps,2,4,scale,part_acc,part_m,part_l,n_chunks,(int)cap,stride);
+#if defined(STRATA_HALO_Q4_BUILD) || defined(GOLDCREST_FLASH_T2_BUILD)
+#if defined(GOLDCREST_FLASH_T2_BUILD)
+    const bool halo_chunk = ::strata::core::flash::enabled;
+#else
+    const bool halo_chunk = ::strata::core::halo_q4_sustained();
+#endif
+    if (kernel < 0 && kv_mode == 1 && n_q <= 8 && s.n_head_kv == 2 && s.page_size == 4 && cap <= 2052 &&
+        attn_v3_on() && halo_chunk) {
+        halo_int8_chunk<8, 2, 4, 0><<<grid, 256, 0, st>>>(q, pools, ids, steps, 2, 4, scale, part_acc, part_m, part_l,
+                                                          n_chunks, (int)cap, stride);
     } else
 #endif
     if (kernel < 0 && kv_mode == 1 && attn_v3_on())

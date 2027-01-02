@@ -5,6 +5,9 @@
 // MIT license, third_party/ggml/LICENSE).  The block structs and codebook grids come from its ggml-common.h,
 // included unchanged.
 #include "strata/kernels/iq_kernels.hpp"
+#if defined(GOLDCREST_FLASH_T2_BUILD)
+#include "strata/core/flash_t2.hpp"
+#endif
 #include "strata/kernels/window_limits.hpp"
 #include "strata/kernels/nvfp4_decode_sm120.hpp"
 #include "strata/core/defaults_026.hpp"
@@ -2797,6 +2800,10 @@ __global__ void swiglu_entries_kernel(const float* __restrict__ gate, const floa
     const float g = gate[i];
     h[i] = (g / (1.0f + __expf(-g))) * up[i];
 }
+
+#if defined(GOLDCREST_FLASH_T2_BUILD)
+#include "flash_experts.cuh"
+#endif
 
 template<int TD>
 __global__ void __launch_bounds__(256) native_down_kernel(const unsigned long long* __restrict__ grp_ptr,
@@ -9513,6 +9520,12 @@ void native_expert_grouped(const NativeExpertLayout& L, const unsigned long long
 #undef STRATA_GU_FUSED_PDL_512_COLD
         } else
 #endif
+#if defined(GOLDCREST_FLASH_T2_BUILD)
+        if (strata::core::flash::enabled && !g_old_kernels && !g_no_sub16_gu && L.gu_type == 12 && L.n_embd == 2560 &&
+            L.n_ff == 640 && L.gu_row == 1440 && !L.tail_off && !L.had_block && cap_entries <= 80) {
+            flash_gate<<<gl, 256, 0, s>>>(grp_ptr, grp_start, n_groups, ent_tok, X, hq, L.up_off);
+        } else
+#endif
         if (nt512) {
             switch (L.gu_type) {
                 case 8: {
@@ -9810,6 +9823,14 @@ void native_expert_grouped(const NativeExpertLayout& L, const unsigned long long
     if (down_ws_on(L)) {   // STRATA_DOWN_WS=1 (cc 6.0): the staged down rows, bitwise native_down_multi_kernel's
         launch_down_ws(L, gy, cap_groups, s, grp_ptr, grp_start, n_groups, ent_dst, hq, out);
         check("native_expert_grouped/down ws");
+        return;
+    }
+#endif
+#if defined(GOLDCREST_FLASH_T2_BUILD)
+    if (strata::core::flash::enabled && !g_old_kernels && !g_no_sub16_gu && L.d_type == 7 && L.n_embd == 2560 &&
+        L.n_ff == 640 && L.d_row == 480 && !L.tail_off && !L.had_block && cap_entries <= 80) {
+        flash_down<<<dim3(160, gy), 128, 0, s>>>(grp_ptr, grp_start, n_groups, ent_dst, hq, L.down_off, out);
+        check("Flash-Next Q5_1 down");
         return;
     }
 #endif

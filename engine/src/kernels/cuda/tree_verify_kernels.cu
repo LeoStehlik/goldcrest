@@ -1,4 +1,4 @@
-#if defined(STRATA_HALO_Q4_BUILD) && defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906)
+#if (defined(STRATA_HALO_Q4_BUILD) || defined(GOLDCREST_FLASH_T2_BUILD)) && defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906)
 #include "strata/kernels/halo_history.hpp"
 #endif
 // src/kernels/cuda/tree_verify_kernels.cu - Spec S2 UBTree + Bole/TreeWY CUDA kernels.
@@ -1124,13 +1124,13 @@ __global__ void __launch_bounds__(256) mtp_top4_prob_kernel(
     }
 }
 
-#if defined(STRATA_HALO_Q4_BUILD) && defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906)
+#if (defined(STRATA_HALO_Q4_BUILD) || defined(GOLDCREST_FLASH_T2_BUILD)) && defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906)
 template<bool Tree>
 __global__ void __launch_bounds__(256) halo_record_history(
         HaloHistory* __restrict__ rec, const float* __restrict__ hbuf, int steps,
         const float* __restrict__ gate, const float* __restrict__ saved,
         const int32_t* __restrict__ path) {
-    constexpr int HV=32, HK=16, DIM=128, V=4096, K=2048, C=8192;
+    constexpr int HV=kHistoryHeads, HK=16, DIM=128, V=HV*DIM, K=HK*DIM, C=2*K+V;
     const int layer=blockIdx.y, head=blockIdx.x;
     const int qh=STRATA_GDN_QH(head,HK,HV);
     auto& p=rec[layer*HV+head];
@@ -1161,7 +1161,7 @@ __device__ __forceinline__ void halo_read_history(
     const int n=p.count;
     if (n<0 || n>15) __builtin_trap();
 #pragma unroll
-    for(int r=0;r<32;++r)st[r]=bank[(row*32+r)*4096+off];
+    for(int r=0;r<32;++r)st[r]=bank[(row*32+r)*(kHistoryHeads*128)+off];
     __shared__ float pk[Mode==0?15:1][128];
     if constexpr(Mode==0){
         for(int i=tid;i<n*128;i+=512)pk[i/128][i%128]=p.key[i/128][i%128];
@@ -1180,14 +1180,14 @@ __device__ __forceinline__ void halo_read_history(
     }
     if(n>=limit){
 #pragma unroll
-        for(int r=0;r<32;++r)bank[(row*32+r)*4096+off]=st[r];
+        for(int r=0;r<32;++r)bank[(row*32+r)*(kHistoryHeads*128)+off]=st[r];
         if(!tid)p.count=0;
     }
 }
 
 __global__ void __launch_bounds__(512) halo_finish_history(
         float* __restrict__ bank, int64_t stride, HaloHistory* __restrict__ history) {
-    auto* p=history+blockIdx.y*32;
+    auto* p=history+blockIdx.y*kHistoryHeads;
     if(p[blockIdx.x].count<=0) return;
     float st[32];
     halo_read_history<0>(st,bank+blockIdx.y*stride,p,1);
@@ -1201,7 +1201,7 @@ __global__ void __launch_bounds__(512) halo_linear_history_verify(
         const float* __restrict__ gate, const float* __restrict__ beta,
         float* __restrict__ y, int T, float* __restrict__ saved,
         const float* __restrict__ z, const float* __restrict__ gamma, float eps, TreeGdnQ81* __restrict__ xq, HaloHistory* __restrict__ history, int limit) {
-    constexpr int HV=32, HK=16, DIM=128, V=4096, K=2048, C=8192;
+    constexpr int HV=kHistoryHeads, HK=16, DIM=128, V=HV*DIM, K=HK*DIM, C=2*K+V;
     const int tid=threadIdx.x, head=blockIdx.x;
     const int row=tid/DIM, col=tid%DIM, offset=head*DIM+col;
     const int qh=STRATA_GDN_QH(head,HK,HV);
@@ -1255,6 +1255,9 @@ __global__ void __launch_bounds__(512) halo_linear_history_verify(
         tree_q8_1_store(xq,i,val);
     }
 }
+#endif
+
+#if defined(STRATA_HALO_Q4_BUILD) && defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906)
 // Keep the current recurrent state and up to two pending branches in registers.
 // Depth-first visit order comes from the same verifier plan as the split kernel.
 template<int Mode>
@@ -1862,13 +1865,33 @@ void qsa_tree_append_ancestors(int32_t* sel, const int32_t* step_in, int32_t* st
     check("qsa_tree_append_ancestors");
 }
 
-#if defined(STRATA_HALO_Q4_BUILD) && defined(__HIPCC__)
+#if (defined(STRATA_HALO_Q4_BUILD) || defined(GOLDCREST_FLASH_T2_BUILD)) && defined(__HIPCC__)
 void halo_history_finish(float* bank, int64_t stride, void* records, int layers, void* stream) {
     auto* hist = static_cast<HaloHistory*>(records);
-    halo_finish_history<<<dim3(32, layers), 512, 0, static_cast<cudaStream_t>(stream)>>>(bank, stride, hist);
+    halo_finish_history<<<dim3(kHistoryHeads, layers), 512, 0, static_cast<cudaStream_t>(stream)>>>(bank, stride, hist);
     check("halo_finish_history");
 }
 
+#if defined(GOLDCREST_FLASH_T2_BUILD)
+void flash_history_verify(float* bank, const float* h, const float* gate, const float* beta, float* y,
+                          int T, float* saved, const float* z, const float* gamma, float eps, void* xq,
+                          void* records, void* stream) {
+    auto* hist = static_cast<HaloHistory*>(records);
+    halo_linear_history_verify<1><<<kHistoryHeads, 512, 0, static_cast<cudaStream_t>(stream)>>>(
+        bank, h, gate, beta, y, T, saved, z, gamma, eps, static_cast<TreeGdnQ81*>(xq), hist, halo_history_limit());
+    check("flash_history_verify");
+}
+
+void flash_history_accept(float* bank, int64_t stride, const float* qkv, const float* h,
+                          const float* gate, const float* saved, int max_t, const int32_t* keep,
+                          void* records, void* stream) {
+    flash_history_conv(bank, stride, qkv, max_t, keep, stream);
+    cudaStream_t cs = static_cast<cudaStream_t>(stream);
+    halo_record_history<false><<<dim3(kHistoryHeads, kHistoryLayers), 256, 0, cs>>>(
+        static_cast<HaloHistory*>(records), h, max_t, gate, saved, keep);
+    check("flash_history_accept");
+}
+#else
 void halo_history_verify(float* bank, const float* h, const float* gate, const float* beta,
                          float* y, int T, float* saved, const float* z, const float* gamma, float eps,
                          void* xq, const int32_t* plan, void* records, void* stream) {
@@ -1933,6 +1956,7 @@ void halo_gdn_linear_state(float* state, int64_t state_stride, const float* h, c
         state, state_stride, h, max_t * 8192, gate, max_t * 32, saved_delta, keep);
     check("halo_gdn_linear_state");
 }
+#endif
 #endif
 
 void gdn_tree_commit_layers(float* state_base, int64_t state_layer_stride, int64_t conv_offset,

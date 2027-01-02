@@ -1,3 +1,6 @@
+#if defined(GOLDCREST_FLASH_T2_BUILD)
+#include "strata/core/flash_t2.hpp"
+#endif
 #include <type_traits>
 // src/kernels/cuda/dflash2.cu - the small kernels of the DFlash2 drafter.  See include/strata/kernels/dflash2.hpp.
 #include "strata/kernels/dflash2.hpp"
@@ -567,7 +570,7 @@ __global__ void __launch_bounds__(128) attn_part_wmma_gfx11_kernel(
 #endif
 }
 
-#if defined(STRATA_HALO_Q4_BUILD) && defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906)
+#if (defined(STRATA_HALO_Q4_BUILD) || defined(GOLDCREST_FLASH_T2_BUILD)) && defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906)
 template<bool Fast>
 __global__ void __launch_bounds__(128) halo_attn_ring_kernel(
     const float* __restrict__ q, const float* __restrict__ kring, const float* __restrict__ vring,
@@ -2038,7 +2041,7 @@ __global__ void __launch_bounds__(WARPS * 32) gemm4_rows_kernel(Df2Segs segs, co
     }
 }
 
-#if defined(STRATA_HALO_Q4_BUILD) && defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906)
+#if (defined(STRATA_HALO_Q4_BUILD) || defined(GOLDCREST_FLASH_T2_BUILD)) && defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906)
 // Exact signed Q4_0 products with the zero point folded into bit 7.
 // Multiplying the integer by 16 and the floating scale by 1/16 leaves
 // each partial sum unchanged. T is the next power of two above ncols.
@@ -2828,7 +2831,7 @@ __global__ void kv_ring_kernel(const float* kin_, const float* vin_, const float
     if (tag != nullptr && h == 0 && d == 0) tag[slot] = ((int64_t) *epoch_ptr << 32) | (int64_t) pos[r];
 }
 
-#if defined(STRATA_HALO_Q4_BUILD) && defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906)
+#if (defined(STRATA_HALO_Q4_BUILD) || defined(GOLDCREST_FLASH_T2_BUILD)) && defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906)
 __global__ void halo_ring_save(const float* kin_, const float* vin_, const float* gk, const int32_t* pos_,
                                const float* table_, float* kring_, float* vring_, int slots, int heads, float eps,
                                int64_t* tag_, const int32_t* epoch_ptr_) {
@@ -3430,8 +3433,11 @@ void df2_copy_rows(const float* in, float* out, const int32_t* pos, int slot_mod
     check("copy_rows");
 }
 
-#if defined(STRATA_HALO_Q4_BUILD) && defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906)
+#if (defined(STRATA_HALO_Q4_BUILD) || defined(GOLDCREST_FLASH_T2_BUILD)) && defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906)
 int halo_ring_mode() {
+#if defined(GOLDCREST_FLASH_T2_BUILD)
+    if (strata::core::flash::enabled && df2_attn_wmma_enabled()) return 2;
+#endif
     static const int mode = ::strata::core::halo_q4_sustained() ? 2 : 0;
     if (mode < 1 || mode > 2 || !strata::core::halo_q4_dflash2() || !df2_attn_wmma_enabled()) return 0;
     return mode;
@@ -3523,7 +3529,7 @@ void df2_attention(const float* q, const float* kring, const float* vring, const
     const dim3 grid(groups, kDf2MaxChunks);
     cudaStream_t st = (cudaStream_t) stream;
 #if defined(__HIP_PLATFORM_AMD__)
-#if defined(STRATA_HALO_Q4_BUILD) && defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906)
+#if (defined(STRATA_HALO_Q4_BUILD) || defined(GOLDCREST_FLASH_T2_BUILD)) && defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906)
     if (const int mode = halo_ring_mode()) {
         if (g_attn_variant != 0) throw std::invalid_argument("half draft ring requires the gfx11 attention path");
         if (mode == 2 && ring_slots == 2064)
@@ -3625,7 +3631,7 @@ void df2_norm_rope_qk(const float* q, const float* k, const float* gq, const flo
 
 void df2_kv_ring(const float* kin, const float* vin, const float* gk, const int32_t* pos, const float* table, float* kring, float* vring, int slots, int rows,
                  int heads, float eps, void* stream, int64_t* tag, const int32_t* epoch) {
-#if defined(STRATA_HALO_Q4_BUILD) && defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906)
+#if (defined(STRATA_HALO_Q4_BUILD) || defined(GOLDCREST_FLASH_T2_BUILD)) && defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906)
     if (halo_ring_mode()) {
         halo_ring_save<<<dim3(rows,heads),HD,0,(cudaStream_t)stream>>>(kin,vin,gk,pos,table,kring,vring,slots,heads,eps,tag,epoch);
         check("halo_ring_save");
@@ -3822,7 +3828,25 @@ void df2_gemm(const Df2Mat* mats, int n, const void* xq, const float* xd, int n_
         static const int tune4 = [] { const char* e = std::getenv("STRATA_DF2_GEMM4"); return e ? std::atoi(e) : 0; }();   // 0: the table; 1: 8 rows a warp as before; 10 and up: that variant for every matrix (bench / A/B)
 #if defined(__HIP_PLATFORM_AMD__) && !defined(STRATA_HIP_GFX906)
         static const bool signed_q4 = strata::core::halo_q4_dflash2();
-#if defined(STRATA_HALO_Q4_BUILD) && defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906)
+#if (defined(STRATA_HALO_Q4_BUILD) || defined(GOLDCREST_FLASH_T2_BUILD)) && defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906)
+#if defined(GOLDCREST_FLASH_T2_BUILD)
+        if (strata::core::flash::enabled && g_gemm_variant == 0 && tune4 == 0 && ncols <= 8 &&
+            (n_in == 2560 || n_in == 4096 || n_in == 7680 || n_in == 12800)) {
+            auto launch = [&](auto width) {
+                constexpr int N = decltype(width)::value;
+                if (ncols == 1) halo_draft_dot<1, N, true><<<rows, 32, 0, st>>>(segs, xqp, xd, n_in, ncols);
+                else if (ncols <= 2) halo_draft_dot<2, N, true><<<rows, 32, 0, st>>>(segs, xqp, xd, n_in, ncols);
+                else if (ncols <= 4) halo_draft_dot<4, N, true><<<rows, 32, 0, st>>>(segs, xqp, xd, n_in, ncols);
+                else halo_draft_dot<8, N, true><<<rows, 32, 0, st>>>(segs, xqp, xd, n_in, ncols);
+            };
+            if (n_in == 2560) launch(std::integral_constant<int, 2560>{});
+            else if (n_in == 4096) launch(std::integral_constant<int, 4096>{});
+            else if (n_in == 7680) launch(std::integral_constant<int, 7680>{});
+            else launch(std::integral_constant<int, 12800>{});
+            check("flash_draft_dot");
+            return;
+        }
+#endif
         static const int dot_fast = ::strata::core::halo_q4_sustained() ? 2 : 0;
         if ((dot_fast==1 || dot_fast==2) && signed_q4 && g_gemm_variant==0 && tune4==0 && strata::core::kqp_strix_active() &&
             ncols>0 && ncols<=8 && (n_in==2048 || n_in==6144 || n_in==10240)) {

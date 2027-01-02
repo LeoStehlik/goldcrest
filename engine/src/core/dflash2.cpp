@@ -1,4 +1,9 @@
-#if defined(STRATA_HALO_Q4_BUILD) && defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906)
+#if defined(GOLDCREST_FLASH_T2_BUILD)
+#include "strata/core/flash_t2.hpp"
+#include "strata/core/conversation_file.hpp"
+#include <exception>
+#endif
+#if (defined(STRATA_HALO_Q4_BUILD) || defined(GOLDCREST_FLASH_T2_BUILD)) && defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906)
 namespace strata::kernels { int halo_ring_mode(); }
 #endif
 // src/core/dflash2.cpp - see include/strata/core/dflash2.hpp.
@@ -54,6 +59,9 @@ namespace strata::kernels { int halo_ring_mode(); }
 #include <numeric>
 namespace strata::kernels {
 void halo_joint_pick(const float*,const float*,const int*,const void*,const void*,const int*,int*,float*,const float*,void*,void*);
+#if defined(GOLDCREST_FLASH_T2_BUILD)
+void halo_flash_project(const void*, const void*, const void*, float*, float*, void*, float*, int*);
+#endif
 void halo_draft_prepare(const void*, void*, int, int);
 bool halo_draft_project(const void*, const void*, const void*, float*, float*, int, int, void*, const int32_t*, float*, int*, int, int, int);
 }
@@ -595,7 +603,7 @@ bool Dflash2Drafter::alloc(std::string& err) {
     ring_bf16_ = kernels::df2_bf16_ring_supported() ||
                  (!strata::core::kqp_strix_active() && r9700_q4_draft_part("STRATA_R9700_Q4_DF2_SPARSE_KV", true));
     bool compact_ring = ring_bf16_;
-#if defined(STRATA_HALO_Q4_BUILD) && defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906)
+#if (defined(STRATA_HALO_Q4_BUILD) || defined(GOLDCREST_FLASH_T2_BUILD)) && defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906)
     compact_ring = compact_ring || kernels::halo_ring_mode();
 #endif
     const size_t ring_bytes = (size_t) kRing * (size_t) NKV_ * (size_t) HD_ * (compact_ring ? sizeof(uint16_t) : sizeof(float));
@@ -936,6 +944,47 @@ bool Dflash2Drafter::bind(const WeightTable& wt, const NativeHead* head, const s
     }
 #endif
     if (!bind_raw(embed, hw, eff_head_type, head_rows, vocab, err)) return false;
+#if defined(GOLDCREST_FLASH_T2_BUILD)
+    if (flash::enabled) {
+        constexpr size_t bytes = flash::rank * flash::blocks * 34 + flash::vocabulary * (flash::rank / 32) * 18;
+        constexpr size_t scratch = 7 * (flash::vocabulary + 2 * flash::entries) * sizeof(float);
+        static_assert(bytes == 36454400);
+        const char* path = std::getenv("GOLDCREST_FLASH_PROJECTION");
+        if (!path || !*path || draft_screen_ || N_ != 2560 || head_type_ != GGML_Q8_0 || !head_native ||
+            n_dvocab_ != flash::vocabulary || dvocab_ || rank_ != flash::rank || ndraft_ != 7 || !q4_) {
+            err = "Flash-Next T2 needs the rank-256 projection, native Q8_0 head and seven Q4_0 drafts";
+            return false;
+        }
+        std::vector<uint8_t> data(bytes);
+        auto* fp = std::fopen(path, "rb");
+        if (!fp) { err = "cannot open GOLDCREST_FLASH_PROJECTION"; return false; }
+        const bool ok = std::fread(data.data(), 1, bytes, fp) == bytes && std::fgetc(fp) == EOF && !std::ferror(fp);
+        std::fclose(fp);
+        constexpr SessionDigest expected = {
+            0x6b, 0x56, 0xfc, 0x59, 0x1a, 0x7d, 0xb0, 0x57,
+            0xc5, 0x4e, 0x8c, 0x3d, 0x7c, 0x1a, 0x8d, 0x49,
+            0xe3, 0x9b, 0xa8, 0xfd, 0x48, 0x91, 0xb7, 0x12,
+            0x73, 0xc5, 0x49, 0x12, 0x08, 0x1d, 0x2c, 0x22
+        };
+        try {
+            if (!ok || session_sha256(data.data(), bytes) != expected) {
+                err = "Flash-Next T2 projection size or SHA-256 mismatch";
+                return false;
+            }
+        } catch (const std::exception& e) {
+            err = e.what();
+            return false;
+        }
+        if (cudaMalloc((void**) &draft_screen_, bytes) != cudaSuccess ||
+            cudaMalloc((void**) &draft_estimates_, scratch) != cudaSuccess ||
+            cudaMemcpy(draft_screen_, data.data(), bytes, cudaMemcpyHostToDevice) != cudaSuccess) {
+            err = "Flash-Next T2 projection could not be uploaded";
+            return false;
+        }
+        vram_ += bytes + scratch;
+        std::fprintf(stderr, "Goldcrest: Flash-Next T2 rank-256 draft, 248320 rows screened, 3880 re-scored in Q8_0\n");
+    }
+#endif
 #if defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906)
     if (strata::core::halo_q4_dflash2() && strata::core::kqp_strix_active() && !draft_screen_ &&
         N_ == 2048 && head_type_ == GGML_Q8_0 && n_dvocab_ >= 8192 && n_dvocab_ <= 248320) {
@@ -1165,6 +1214,16 @@ bool Dflash2Drafter::record_block(cudaStream_t cs, std::string& err, bool rope) 
             const int sparse = projected ? 2 : 0;
             const int rank = projected ? 256 : 0;
             const int policy = projected ? 5 : 2;
+#if defined(GOLDCREST_FLASH_T2_BUILD)
+            if (flash::enabled && draft_screen_) {
+                if (tree_mode_ || tree16_mode_ || ndraft_ != 7) {
+                    err = "Flash-Next T2 needs a seven-position linear draft";
+                    return false;
+                }
+                halo_flash_project(head_w_, draft_screen_, xq_, draft_estimates_, logits_, cs, topval_, toptok_);
+                sparse_done = true;
+            } else
+#endif
             if (draft_screen_ && ndraft_ == 7 &&
                 halo_draft_project(head_w_, draft_screen_, xq_, draft_estimates_, logits_, (int)n_dvocab_,
                                    screen_stride_,cs,dvocab_,topval_,toptok_,sparse,rank,policy)) {
@@ -1186,7 +1245,7 @@ bool Dflash2Drafter::record_block(cudaStream_t cs, std::string& err, bool rope) 
         const auto& pred_t = find("candidate_selector.predecessor_codebook");
         const auto& succ_t = find("candidate_selector.successor_codebook");
         const bool cb_q4 = pred_t.dtype == "q4_0";
-#if defined(STRATA_HALO_Q4_BUILD) && defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906)
+#if (defined(STRATA_HALO_Q4_BUILD) || defined(GOLDCREST_FLASH_T2_BUILD)) && defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906)
         if (draft_screen_ && tree_mode_ && !tree16_mode_ && tree_sink_ && cb_q4 &&
             ndraft_==7 && rank_==256 && ::strata::core::halo_q4_sustained()) {
             static_assert(kDf2TopK==16 && kDf2TopBlocks>=64);
@@ -1335,7 +1394,7 @@ bool Dflash2Drafter::copy_state_from(Dflash2Drafter& src, std::string& err) {
     const OnDevice on_device(device_);
     if (cudaStreamSynchronize(src.cs_) != cudaSuccess || cudaStreamSynchronize(cs_) != cudaSuccess) { err = "dflash2: sync before a state copy"; return false; }
     bool compact_ring = ring_bf16_;
-#if defined(STRATA_HALO_Q4_BUILD) && defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906)
+#if (defined(STRATA_HALO_Q4_BUILD) || defined(GOLDCREST_FLASH_T2_BUILD)) && defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906)
     compact_ring = compact_ring || kernels::halo_ring_mode();
 #endif
     const size_t ring_bytes = (size_t) kRing * (size_t) NKV_ * (size_t) HD_ * (compact_ring ? sizeof(uint16_t) : sizeof(float));
@@ -2524,7 +2583,7 @@ bool Dflash2Drafter::debug_ring(std::vector<float>& kv, std::vector<int64_t>& ta
     kv.resize((size_t) L_ * 2 * per);
     tags.resize((size_t) kRing);
     if (cudaDeviceSynchronize() != cudaSuccess) { err = "dflash2: debug ring sync"; return false; }
-#if defined(STRATA_HALO_Q4_BUILD) && defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906)
+#if (defined(STRATA_HALO_Q4_BUILD) || defined(GOLDCREST_FLASH_T2_BUILD)) && defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906)
     if (!ring_bf16_ && kernels::halo_ring_mode()) {
         std::vector<_Float16> tmp(per);
         for (int l = 0; l < L_; ++l) for (int k = 0; k < 2; ++k) {

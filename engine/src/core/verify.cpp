@@ -1,4 +1,7 @@
-#if defined(STRATA_HALO_Q4_BUILD) && defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906)
+#if defined(GOLDCREST_FLASH_T2_BUILD)
+#include "strata/core/flash_t2.hpp"
+#endif
+#if (defined(STRATA_HALO_Q4_BUILD) || defined(GOLDCREST_FLASH_T2_BUILD)) && defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906)
 #include "strata/kernels/halo_history.hpp"
 #endif
 #if defined(STRATA_PAIRED_Q8_BUILD) && STRATA_VERIFY_MAX_T == 32 && !defined(STRATA_USE_HIP) && !defined(STRATA_GPU_METAL)
@@ -1250,6 +1253,10 @@ bool Verifier::enable_taps_ready_event(std::string& err) {
         return false;
     }
 #if defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906)
+#if defined(GOLDCREST_FLASH_T2_BUILD)
+    for (auto e : flash_prompt_nr_)
+        if (e) { err = "verify: taps_ready_event must be enabled before graph capture"; return false; }
+#endif
     for (const auto& row : prompt_exec_)
         for (auto e : row)
             if (e) { err = "verify: taps_ready_event must be enabled before graph capture"; return false; }
@@ -1694,6 +1701,14 @@ bool Verifier::init(const WeightTable& wt, const ModelGeometry& g, SessionState&
             T <= 8 && lb_ == 0 && le_ == g.n_layers)
             gdn_delta_L_ = b.take<float>(nG * T * ZV);
 #endif
+#if defined(GOLDCREST_FLASH_T2_BUILD)
+        // The extra twelve GDN visits have separate state slots, shared weights.
+        const char* batch = std::getenv("STRATA_COMMIT_BATCH");
+        if (flash::enabled && (!batch || *batch != '0') && g_qfuse() && !one_token_self_commit() &&
+            nG == strata::kernels::kHistoryLayers && C == 10240 && HV == strata::kernels::kHistoryHeads &&
+            ZV == 6144 && g.ssm_k_heads == 16 && T <= 8 && lb_ == 0 && le_ == 48 && !split_)
+            gdn_delta_L_ = b.take<float>(nG * T * ZV);
+#endif
         z_ = b.take<float>(T * ZV);
         if (!head_union) y_ = b.take<float>(T * ZV);
         y_dummy_ = b.take<float>(T * ZV);
@@ -1815,8 +1830,9 @@ bool Verifier::init(const WeightTable& wt, const ModelGeometry& g, SessionState&
     Bump real;
     real.base = (uint8_t*) arena_;
     carve(real);
-#if defined(STRATA_HALO_Q4_BUILD) && defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906)
-    if (gdn_delta_L_ && !ss.meta_only && !split_ && ss.gdn_ord0 == 0 && ss.gdn_alloc == 30 &&
+#if (defined(STRATA_HALO_Q4_BUILD) || defined(GOLDCREST_FLASH_T2_BUILD)) && defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906)
+    if (gdn_delta_L_ && !ss.meta_only && !split_ && ss.gdn_ord0 == 0 &&
+        ss.gdn_alloc == strata::kernels::kHistoryLayers &&
         strata::kernels::halo_history_limit() && !ss.init_gdn_deferred(g, device_, err)) return false;
 #endif
     {
@@ -2338,6 +2354,10 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
     // fork 34a35db: the GDN gates and the QSA indexer beside the projections (STRATA_SIDE_MIXER=1; 0 / unset = in line)
 #ifdef STRATA_WITH_LOOP
     const bool loop_on = loop_adapter().loaded() && !bypass_loaded_;
+#if defined(GOLDCREST_FLASH_T2_BUILD)
+    flash::Scope phase(T == 8 && loop_on && !batch_rec_ && flash::phase != flash::Phase::read
+                           ? flash::Phase::decode : flash::Phase::normal);
+#endif
     const int side_mixer_mode = loop_on ? 0 : g_side_mixer();
 #else
     const int side_mixer_mode = g_side_mixer();
@@ -3371,6 +3391,14 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
                                             (int) HK, (int) HV, t - first, keep_rows ? one_ : nullptr, cs, 0);
                     }
                 } else
+#if defined(GOLDCREST_FLASH_T2_BUILD)
+                if (ss.gdn_defer && gdn_delta_L_ && loop_on && !split_ && !batch_rec_ && !tree_rec_ &&
+                    !self_commit && gdn_qfuse && tb == 0 && te >= 1 && te <= 8) {
+                    auto* hist = static_cast<HaloHistory*>(ss.gdn_defer) + gi * HV;
+                    flash_history_verify(state, hb, gate, beta, y_, te, gdn_delta_L_ + (size_t)gi * MT * ZV,
+                                         z_, (const float*)wnm->data, EPS, xq_, hist, cs);
+                } else
+#endif
 #if defined(STRATA_HALO_Q4_BUILD) && defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906)
                 if (ss.gdn_defer && gdn_delta_L_ && !split_ && gdn_qfuse && te >= 1 && te <= 8 &&
                     (tree_rec_ ? !tree_seq_gdn_ : !self_commit)) {
@@ -5787,6 +5815,11 @@ size_t Verifier::drop_prompt_graphs() {
             if (e) { (void) cudaGraphExecDestroy(e); e = nullptr; ++count; }
             prompt_launched_[s][t] = false;
         }
+#if defined(GOLDCREST_FLASH_T2_BUILD)
+        auto& nr = flash_prompt_nr_[s];
+        if (nr) { (void) cudaGraphExecDestroy(nr); nr = nullptr; ++count; }
+        flash_launched_nr_[s] = false;
+#endif
     }
     return count;
 }
@@ -6106,7 +6139,9 @@ bool Verifier::capture_commit(std::string& err) {
     }
     bool ok = true;
     try {
-#if defined(STRATA_HALO_Q4_BUILD) && defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906)
+#if defined(GOLDCREST_FLASH_T2_BUILD)
+        const bool keep_history = ss.gdn_defer && gdn_delta_L_ && !split_ && loop_adapter().loaded() && !bypass_loaded_;
+#elif defined(STRATA_HALO_Q4_BUILD) && defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906)
         const bool keep_history = ss.gdn_defer && gdn_delta_L_ && !split_;
 #else
         constexpr bool keep_history = false;
@@ -6160,6 +6195,13 @@ bool Verifier::capture_commit(std::string& err) {
                     beta_L_ + (size_t) gdn_index * MT * HV, MT * HV, (int) C, (int) g.ssm_k_heads, (int) HV, (int) MT,
                     (int) n_gdn, commit_, cs_);
         }
+#if defined(GOLDCREST_FLASH_T2_BUILD)
+        if (keep_history && !gdn_batched && commit_loop_on) {
+            flash_history_accept(ss.gdn_state, (int64_t)gdn_floats, qkv_L_, h_L_, gate_L_, gdn_delta_L_,
+                                 (int)MT, commit_, ss.gdn_defer, cs_);
+            gdn_batched = true;
+        }
+#endif
         if (keep_history && !gdn_batched) ss.flush_gdn_deferred(cs_);
         // the QSA layers' tail restore + indexer append, one launch for all of them (one block per layer)
         bool qsa_batched = false;
@@ -6575,8 +6617,13 @@ static inline void metal_fold_nf(uint32_t nf_mask, uint32_t scan, int T, const i
 #if defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906)
 bool Verifier::run_reference_prompt(int T, const int32_t* tokens, int64_t pos0, PoolMultiFn pool, void* user,
                                     int32_t* out, std::string& err) {
+#if defined(GOLDCREST_FLASH_T2_BUILD)
+    const bool flash_read = flash::enabled && !bypass_loaded_ && T == 8;
+#else
+    constexpr bool flash_read = false;
+#endif
     if (T < 2 || T > 8 || T > max_t_ || next_ || lb_ != 0 || prelaunched_ || has_active_tree() ||
-        head_sampling_ || !ar_live()) {
+        (!flash_read && (head_sampling_ || !ar_live()))) {
         return run(T, tokens, pos0, pool, user, out, err);
     }
     // The usual resident launch takes care of both QSA lengths, including the
@@ -6589,11 +6636,20 @@ bool Verifier::run_reference_prompt(int T, const int32_t* tokens, int64_t pos0, 
             for (int s = 0; s < 2; ++s) {
                 std::swap(v.exec_[s][t], v.prompt_exec_[s][t]);
                 std::swap(v.launched_[s][t], v.prompt_launched_[s][t]);
+#if defined(GOLDCREST_FLASH_T2_BUILD)
+                if (flash::enabled && t == 8) {
+                    std::swap(v.exec_nr_[s][t], v.flash_prompt_nr_[s]);
+                    std::swap(v.launched_nr_[s][t], v.flash_launched_nr_[s]);
+                }
+#endif
             }
         }
         PromptGraph(Verifier& owner, int width) : v(owner), t(width), old(kernels::set_halo_read_original(true)) { exchange(); }
         ~PromptGraph() { exchange(); kernels::set_halo_read_original(old); }
     } guard(*this, T);
+#if defined(GOLDCREST_FLASH_T2_BUILD)
+    flash::Scope phase(flash::Phase::read);
+#endif
     return run(T, tokens, pos0, pool, user, out, err);
 }
 #endif

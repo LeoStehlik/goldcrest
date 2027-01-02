@@ -1,4 +1,4 @@
-#if defined(STRATA_HALO_Q4_BUILD) && defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906)
+#if (defined(STRATA_HALO_Q4_BUILD) || defined(GOLDCREST_FLASH_T2_BUILD)) && defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906)
 #include "strata/kernels/halo_history.hpp"
 #endif
 // src/core/session.cpp - one token through all 48 layers.  See the header for why the graphs are per-layer.
@@ -454,7 +454,7 @@ bool session_init_meta(const ModelGeometry& g, int64_t max_cells, int64_t k, Ses
 }
 
 bool SessionState::init_gdn_deferred(const ModelGeometry& g, int device, std::string& error) {
-#if defined(STRATA_GPU_METAL) || (defined(STRATA_USE_HIP) && (!defined(STRATA_HALO_Q4_BUILD) || defined(STRATA_HIP_GFX906)))
+#if defined(STRATA_GPU_METAL) || (defined(STRATA_USE_HIP) && (!(defined(STRATA_HALO_Q4_BUILD) || defined(GOLDCREST_FLASH_T2_BUILD)) || defined(STRATA_HIP_GFX906)))
     (void) g; (void) device; error = "deferred GDN is CUDA-only"; return false;
 #else
     if (gdn_defer) {
@@ -472,8 +472,9 @@ bool SessionState::init_gdn_deferred(const ModelGeometry& g, int device, std::st
     if (g.ssm_state_size != strata::kernels::kGdnDeferredS || g.ssm_v_heads <= 0 || !gdn_state) {
         error = "deferred GDN requires a valid 128-wide GDN state"; return false;
     }
-#if defined(STRATA_HALO_Q4_BUILD) && defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906)
-    if (g.ssm_v_heads != 32 || g.ssm_k_heads != 16 || gdn_alloc != 30 || gdn_ord0 != 0 ||
+#if (defined(STRATA_HALO_Q4_BUILD) || defined(GOLDCREST_FLASH_T2_BUILD)) && defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906)
+    if (g.ssm_v_heads != strata::kernels::kHistoryHeads || g.ssm_k_heads != 16 ||
+        gdn_alloc != strata::kernels::kHistoryLayers || gdn_ord0 != 0 ||
         !strata::kernels::halo_history_limit()) {
         error = "ordered GDN history requires an unsplit Strix Halo verifier"; return false;
     }
@@ -505,7 +506,7 @@ bool SessionState::init_gdn_deferred(const ModelGeometry& g, int device, std::st
 }
 
 void SessionState::flush_gdn_deferred_layer(int64_t ordinal, void* stream) const {
-#if defined(STRATA_HALO_Q4_BUILD) && defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906)
+#if (defined(STRATA_HALO_Q4_BUILD) || defined(GOLDCREST_FLASH_T2_BUILD)) && defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906)
     if (!gdn_defer) return;
     if (ordinal < gdn_ord0 || ordinal >= gdn_ord0 + gdn_defer_layers) {
         std::fprintf(stderr, "ordered GDN history: layer outside session\n"); std::abort();
@@ -528,7 +529,7 @@ void SessionState::flush_gdn_deferred_layer(int64_t ordinal, void* stream) const
 }
 
 void SessionState::flush_gdn_deferred(void* stream) const {
-#if defined(STRATA_HALO_Q4_BUILD) && defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906)
+#if (defined(STRATA_HALO_Q4_BUILD) || defined(GOLDCREST_FLASH_T2_BUILD)) && defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906)
     if (gdn_defer) strata::kernels::halo_history_finish(gdn_state, gdn_defer_state_stride, gdn_defer,
                                                         (int)gdn_defer_layers, stream);
 #else
@@ -537,7 +538,7 @@ void SessionState::flush_gdn_deferred(void* stream) const {
 }
 
 bool SessionState::reset_gdn_deferred(void* stream) const {
-#if defined(STRATA_HALO_Q4_BUILD) && defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906)
+#if (defined(STRATA_HALO_Q4_BUILD) || defined(GOLDCREST_FLASH_T2_BUILD)) && defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906)
     if (gdn_defer) return cudaMemsetAsync(gdn_defer, 0,
         (size_t)gdn_alloc * gdn_defer_heads * sizeof(strata::kernels::HaloHistory),
         (cudaStream_t)stream) == cudaSuccess;

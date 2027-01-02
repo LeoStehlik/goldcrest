@@ -30,10 +30,13 @@ tests=(hip_attn_v3_parity hip_select_long_parity conversation_cache_test convers
        file_expert_source_test conversation_snapshot_test conversation_ckpt_race_test conversation_validation_test
        conversation_copy_streams_test auto_cache_test conv_cache_test)
 [[ $loop == ON ]] && tests+=(loop_adapter_test)
+if grep -q '^GOLDCREST_FLASH_T2:BOOL=ON$' "$build/CMakeCache.txt"; then
+    tests+=(flash_window_test hip_flash_history_parity)
+fi
 cmake --build "$build" -j "${JOBS:-2}" --target strata "${tests[@]}"
 export LD_LIBRARY_PATH="${LD_LIBRARY_PATH:-$ROCM_PATH/lib}"
 "$build/strata" --version
 "$build/strata" --help >"$build/strata-help.txt" 2>&1
 grep -Fq "Decode about 3% slower" "$build/strata-help.txt"
 ctest --test-dir "$build" --output-on-failure --timeout 120 --no-tests=error \
-    -R '^(hip_attn_v3_parity_[01]|hip_select_long_parity(_n3)?|conversation_[a-z_]+|park_pool_policy_test|prompt_checkpoint_grid_test|session_save_reclaim_test|loop_adapter_test|file_expert_source_test|auto_cache_test|conv_cache_test)$'
+    -R '^(flash_window_test|hip_flash_history_parity|hip_attn_v3_parity_[01]|hip_select_long_parity(_n3)?|conversation_[a-z_]+|park_pool_policy_test|prompt_checkpoint_grid_test|session_save_reclaim_test|loop_adapter_test|file_expert_source_test|auto_cache_test|conv_cache_test)$'
