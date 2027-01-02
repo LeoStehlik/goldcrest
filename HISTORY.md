@@ -10,6 +10,10 @@ On 31 December 2026 [Goldcrest 2026.12.6](docs/QWEN4_DECODE.md) added an optiona
 
 On 1 January 2027 [Goldcrest 2027.1.1](docs/QWEN4_SUSTAIN.md) reached 101 tok/s on the same mix across four DFlash2 runs. It keeps the Q8_0 target, adds a projected shortlist for proposals and changes the layout of resident expert weights in memory. All 112 quality answers matched ordinary 2026.12.5, including its mistakes.
 
+On 2 January 2027 [Goldcrest v2027.1.2 for Qwen3.8 Flash-Next](docs/FLASH_NEXT_DECODE.md) introduced `--fast-decode` for the two-pass UD-Q4_K_XL worker. [Qwen4 uses v2027.1.1](https://github.com/LeoStehlik/goldcrest/releases/tag/v2027.1.1). Each download runs the model named in its filename. Check the [model table](README.md#run-a-model) when choosing a binary.
+
+Tags use `vYEAR.MONTH.NUMBER`. The last number counts Goldcrest releases in that month across models. A model can keep its own current build when we publish one for another model. The release title, download, extracted folder and launcher identify the new build by its model. Older tags and downloads keep their names.
+
 ## If you already run Skeptikal Strata
 
 Your existing installation can stay where it is. The move changes the project’s home. It leaves the model weights, executable names, service names, environment variables and published checksums alone. Earlier packages and their launchers still use `strata` and `STRATA_*`.

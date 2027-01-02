@@ -2,6 +2,12 @@
 
 **Local inference for AMD Strix Halo** · Linux x86-64 · ROCm / HIP · Radeon 8060S (`gfx1151`)
 
+**[Goldcrest v2027.1.2 · Qwen3.8 Flash-Next](https://github.com/LeoStehlik/goldcrest/releases/tag/v2027.1.2) · 43 tok/s decode on Strix Halo**
+
+Qwen3.8 Flash-Next UD-Q4_K_XL with Alexey Fateev’s two-pass adapter averaged **43 generated tokens/s** across six prose and code prompts, **28% faster** than the previous R2.2 Flash-Next download. Prose averaged 32 tok/s and code 65 tok/s. All 6,144 generated tokens matched ordinary decoding on these runs.
+
+[Install Flash-Next](docs/FLASH_NEXT_DECODE.md) and use `--fast-decode` for the measured path. Choose the [Qwen4 build](https://github.com/LeoStehlik/goldcrest/releases/tag/v2027.1.1) if you run Qwen4-35B-A3B. Each model uses a separate worker.
+
 **[Goldcrest 2027.1.1 for Qwen4](https://github.com/LeoStehlik/goldcrest/releases/tag/v2027.1.1) · 101 tok/s decode on Strix Halo**
 
 Qwen4-35B-A3B Q8_0 averaged **101 generated tokens/s** on one Ryzen AI Max+ 395 with 128 GB of unified memory. Across four runs of six prose and code prompts, all 12,288 generated token IDs matched ordinary decoding with 2026.12.5. We included every pause between output tokens. The full runs ranged from 99 to 105 tok/s.
@@ -14,13 +20,15 @@ I’m Leo Stehlik, the Skeptikal Techie. I work on Goldcrest with Francis Goldfi
 
 | Model | What to use | Linux download | Setup |
 | --- | --- | --- | --- |
-| Qwen4-35B-A3B | Q8_0 backbone, BF16 per-layer embeddings, one pass | [2027.1.1](https://github.com/LeoStehlik/goldcrest/releases/tag/v2027.1.1) | [Install and verify](docs/QWEN4_SUSTAIN.md) · [Enable vision](docs/QWEN4_VISION.md) |
+| Qwen3.8 Flash-Next | UD-Q4_K_XL with Alexey Fateev’s two-pass adapter | [v2027.1.2](https://github.com/LeoStehlik/goldcrest/releases/tag/v2027.1.2) | [Install and verify](docs/FLASH_NEXT_DECODE.md) |
+| Qwen4-35B-A3B | Q8_0 backbone, BF16 per-layer embeddings, one pass | [v2027.1.1](https://github.com/LeoStehlik/goldcrest/releases/tag/v2027.1.1) | [Install and verify](docs/QWEN4_SUSTAIN.md) · [Enable vision](docs/QWEN4_VISION.md) |
 | Muse Glimmer 1.5 30B | Original Meta INT4 weights, one pass or two with our [loop adapter](https://huggingface.co/skeptikaltechie/Muse-Glimmer-1.5-30B-INT4-Two-Pass-Loop-Adapter) | [2026.12.2](https://github.com/LeoStehlik/skeptikal-strata/releases/tag/v2026.12.2) | [Install and serve](docs/GLIMMER_ORDER.md#install) |
-| Qwen3.8 Flash-Next | UD-Q4_K_XL with Alexey Fateev’s two-pass adapter | [Qwen R2.2](https://github.com/LeoStehlik/skeptikal-strata/releases/tag/skeptikal-techie-v0.2.34-gfx1151-r2.2) | [Flash-Next T2](docs/SKEPTIKAL_TECHIE.md#flash-next-t2) |
 
 Get the model weights separately. Each guide lists its dependencies and checksum steps. For these builds use the model guides above. The inherited Strata desktop installers and automatic updater point to upstream Strata.
 
 ## What we measured
+
+**[Flash-Next measurements](https://github.com/LeoStehlik/qwen-strix-halo/tree/7cf55ac3b0bc853a4f357a89b1484f36e011ee62/experiments/goldcrest-flash-next-2027-01-02)** include the earlier worker, ordinary decoding, runs in both prompt orders and the checks on generated tokens. The draft screens the full vocabulary. The two-pass target checks each proposed token. [How it works](docs/FLASH_NEXT_DECODE.md#how-the-opt-in-changes-a-decode-step)
 
 **[What changes with DFlash2?](docs/QWEN4_SUSTAIN.md#how-it-works)** A smaller representation of the output layer helps the drafter search more candidates. The Q8_0 target checks the proposals against its full vocabulary. The worker also reads weights ahead of time and keeps a short history of accepted recurrent updates. [See every prompt and timing](docs/bench-results/2027-01-01-goldcrest-sustain/).
 
@@ -37,6 +45,7 @@ Get the model weights separately. Each guide lists its dependencies and checksum
 ```sh
 git clone https://github.com/LeoStehlik/goldcrest.git
 cd goldcrest
+python3 -ISB tools/tiercel/flash_next_results.py
 python3 -ISB tools/tiercel/qwen4_decode.py
 python3 -ISB tools/tiercel/qwen4_goldcrest.py
 python3 -ISB tools/tiercel/glimmer_t2_report.py

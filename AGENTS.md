@@ -4,6 +4,8 @@ Goldcrest is the independent successor to Skeptikal Strata for Linux on AMD Stri
 
 Changes to the project name leave historical commands, file names, environment variables, service names, test evidence and download URLs intact. Cite the tested tag, hardware and model for any result. Keep the upstream notices and the references in [CITATION.cff](CITATION.cff).
 
+For [Goldcrest v2027.1.2 · Qwen3.8 Flash-Next](docs/FLASH_NEXT_DECODE.md), use the `flash-next-decode` build target and `tools/tiercel/package-flash-next.sh`. The archive uses `--fast-decode` to opt in. Keep Qwen4 on the separate `v2027.1.1` download. Include the model in the release title and filename. Check `start.py --version` and both launch modes. Compare against both ordinary decoding and the published Flash-Next worker on the same six prompts before claiming a speed gain.
+
 For [Goldcrest Qwen4 2027.1.1](docs/QWEN4_SUSTAIN.md), build `qwen4-decode` and supply the verified projection as the third argument of `tools/tiercel/package-goldcrest.sh`. Run `python3 -ISB tools/tiercel/qwen4_sustain.py --package DIR` on the extracted archive and check the API. Keep MTP as the default. Report the full mix, both prompt orders and all stalls. Use whole numbers for performance figures in graphics and announcements and retain exact measurements in the evidence.
 
 On the `v2026.12.6` tag, for [Goldcrest Qwen4 2026.12.6](docs/QWEN4_DECODE.md), use the `qwen4-decode` build target and `tools/tiercel/package-goldcrest.sh`. Run `python3 -ISB tools/tiercel/qwen4_decode.py --package DIR` against the extracted archive and check the API. Keep MTP as the default. Verify both modes and keep the short pair, full six prompts, cold reads and limitations separate.
