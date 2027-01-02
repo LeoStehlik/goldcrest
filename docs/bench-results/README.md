@@ -4,7 +4,7 @@ Raw results and short reports from measurement runs, one folder per run, named b
 the Strata version, hardware and method of its own day, and none is a statement about a later release. Current numbers are in the
 [docs](../README.md) and the [README](../../README.md); how to measure is in [BENCHMARK_PROTOCOL.md](../BENCHMARK_PROTOCOL.md).
 
-This page is built by `python tools/bench_results_index.py` (`--check` fails when a folder is missing from it). 199 folders and 3 loose files, 3054 files in all.
+This page is built by `python tools/bench_results_index.py` (`--check` fails when a folder is missing from it). 200 folders and 3 loose files, 3065 files in all.
 
 
 ## 2026-09
@@ -230,6 +230,7 @@ This page is built by `python tools/bench_results_index.py` (`--check` fails whe
 | Folder | What | Files |
 | --- | --- | ---: |
 | [2027-01-01-goldcrest-sustain](2027-01-01-goldcrest-sustain/) | Qwen4 decode evidence for Goldcrest v2027.1.1 | 8 |
+| [2027-01-02-goldcrest-flash-next](2027-01-02-goldcrest-flash-next/) | (no Markdown page) | 11 |
 
 ## Loose files
 
